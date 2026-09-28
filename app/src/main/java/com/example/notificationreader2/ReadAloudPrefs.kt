@@ -29,6 +29,17 @@ object ReadAloudPrefs {
         /** 只播报应用有一条新消息 */
         TITLE_ONLY
     }
+
+    data class ImportedConfiguration(
+        val masterEnabled: Boolean,
+        val onlyLockedOrScreenOff: Boolean,
+        val playbackRoute: PlaybackRouteMode,
+        val enabledPackages: Set<String>,
+        val knownPackages: Set<String>,
+        val manualIncludedPackages: Set<String>,
+        val hiddenPackages: Set<String>,
+        val announcementModes: Map<String, AnnouncementMode>,
+    )
     // 旧版本遗留：默认全开/禁用名单；升级后统一迁移到 enabled 名单
     private const val KEY_DISABLED_LEGACY = "read_aloud_disabled"
 
@@ -182,6 +193,45 @@ object ReadAloudPrefs {
     fun setOnlyLockedOrScreenOffEnabled(context: Context, enabled: Boolean) {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         sp.edit().putBoolean(KEY_ONLY_LOCKED_OR_SCREEN_OFF, enabled).apply()
+    }
+
+    fun getAnnouncementModes(context: Context, packages: Collection<String>): Map<String, AnnouncementMode> {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return packages.asSequence()
+            .filter { it.isNotBlank() }
+            .associateWith { pkg ->
+                when (sp.getString(announcementModeKey(pkg), null)) {
+                    "title_only" -> AnnouncementMode.TITLE_ONLY
+                    else -> AnnouncementMode.DETAIL
+                }
+            }
+    }
+
+    fun importConfiguration(context: Context, configuration: ImportedConfiguration) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrateIfNeeded(sp)
+        val editor = sp.edit()
+            .putBoolean(KEY_MASTER_ENABLED, configuration.masterEnabled)
+            .putBoolean(KEY_ONLY_LOCKED_OR_SCREEN_OFF, configuration.onlyLockedOrScreenOff)
+            .putString(
+                KEY_PLAYBACK_ROUTE,
+                if (configuration.playbackRoute == PlaybackRouteMode.NORMAL) "normal" else "bluetooth"
+            )
+            .putStringSet(KEY_ENABLED, configuration.enabledPackages)
+            .putStringSet(KEY_KNOWN, configuration.knownPackages)
+            .putStringSet(KEY_MANUAL_INCLUDED, configuration.manualIncludedPackages)
+            .putStringSet(KEY_HIDDEN, configuration.hiddenPackages)
+
+        sp.all.keys
+            .filter { it.startsWith(KEY_ANNOUNCEMENT_MODE_PREFIX) }
+            .forEach(editor::remove)
+        configuration.announcementModes.forEach { (pkg, mode) ->
+            editor.putString(
+                announcementModeKey(pkg),
+                if (mode == AnnouncementMode.TITLE_ONLY) "title_only" else "detail"
+            )
+        }
+        editor.apply()
     }
 
     /**

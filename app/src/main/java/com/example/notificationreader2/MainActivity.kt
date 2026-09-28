@@ -22,6 +22,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.textfield.TextInputEditText
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -34,6 +35,8 @@ import com.google.android.material.textview.MaterialTextView
 import java.text.Collator
 import java.util.Locale
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
     private val requestPostNotifications =
@@ -41,6 +44,16 @@ class MainActivity : AppCompatActivity() {
 
     private val requestReadPhoneState =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val exportConfigLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) exportConfiguration(uri)
+        }
+
+    private val importConfigLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importConfiguration(uri)
+        }
 
     private lateinit var adapter: AppToggleAdapter
     private var audioManager: AudioManager? = null
@@ -74,100 +87,23 @@ class MainActivity : AppCompatActivity() {
         setupMasterSwitch()
         setupOnlyLockedOrScreenOffSwitch()
 
-        findViewById<MaterialButton>(R.id.openAccessButton).setOnClickListener {
-            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
+        findViewById<View>(R.id.notificationStatusCard).setOnClickListener {
+            openNotificationAccessSettings()
         }
-
-        findViewById<MaterialButton>(R.id.openTtsButton).setOnClickListener {
-            val candidates = listOf(
-                Intent("com.android.settings.TTS_SETTINGS"),
-                Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
-                Intent(Settings.ACTION_SETTINGS)
-            )
-            for (i in candidates) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try {
-                    startActivity(i)
-                    break
-                } catch (_: Throwable) {
-                }
-            }
+        findViewById<View>(R.id.ttsStatusCard).setOnClickListener {
+            showTtsEnginePicker()
         }
-
-        findViewById<MaterialButton>(R.id.pickTtsEngineButton).setOnClickListener {
-            val pm = packageManager
-            val services = pm.queryIntentServices(
-                Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE),
-                0
-            )
-            val items = services
-                .mapNotNull { it.serviceInfo?.packageName }
-                .distinct()
-                .map { pkg ->
-                    val label = try {
-                        val ai = packageManager.getApplicationInfo(pkg, 0)
-                        packageManager.getApplicationLabel(ai).toString()
-                    } catch (_: Throwable) {
-                        pkg
-                    }
-                    label to pkg
-                }
-                .sortedBy { it.first }
-
-            if (items.isEmpty()) {
-                Toast.makeText(
-                    this,
-                    "未找到可用的 TTS 引擎，请先安装一个（例如 Google 文字转语音）后再试。",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@setOnClickListener
-            }
-
-            val current = getSharedPreferences("prefs", MODE_PRIVATE).getString("tts_engine", null)
-                ?: Settings.Secure.getString(contentResolver, "tts_default_synth")
-            val labels = items.map { (label, pkg) -> "$label\n$pkg" }.toTypedArray()
-            var selected = items.indexOfFirst { it.second == current }.coerceAtLeast(0)
-
-            MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.pick_tts_engine))
-                .setSingleChoiceItems(labels, selected) { _, which ->
-                    selected = which
-                }
-                .setPositiveButton(android.R.string.ok) { _, _ ->
-                    val enginePkg = items[selected].second
-                    getSharedPreferences("prefs", MODE_PRIVATE)
-                        .edit()
-                        .putString("tts_engine", enginePkg)
-                        .commit()
-                    TtsForegroundService.reloadEngine(this, enginePkg)
-                    updateStatusUi()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+        findViewById<View>(R.id.audioStatusCard).setOnClickListener {
+            showPlaybackModePicker()
         }
-
         findViewById<MaterialButton>(R.id.manageAppsButton).setOnClickListener {
             showManageAppsBottomSheet()
         }
-
-        val playbackToggle = findViewById<MaterialButtonToggleGroup>(R.id.playbackModeToggleGroup)
-        when (ReadAloudPrefs.getPlaybackRouteMode(this)) {
-            ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH -> playbackToggle.check(R.id.modeBluetoothButton)
-            ReadAloudPrefs.PlaybackRouteMode.NORMAL -> playbackToggle.check(R.id.modeNormalButton)
+        findViewById<MaterialButton>(R.id.exportConfigButton).setOnClickListener {
+            exportConfigLauncher.launch("notification-reader-config.json")
         }
-        playbackToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            when (checkedId) {
-                R.id.modeBluetoothButton ->
-                    ReadAloudPrefs.setPlaybackRouteMode(this, ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH)
-                R.id.modeNormalButton ->
-                    ReadAloudPrefs.setPlaybackRouteMode(this, ReadAloudPrefs.PlaybackRouteMode.NORMAL)
-                else -> return@addOnButtonCheckedListener
-            }
-            updateStatusUi()
+        findViewById<MaterialButton>(R.id.importConfigButton).setOnClickListener {
+            importConfigLauncher.launch(arrayOf("application/json", "text/json", "*/*"))
         }
 
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -224,16 +160,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         val tv = findViewById<com.google.android.material.textview.MaterialTextView>(R.id.headsetStatusText)
+        val audioModeTitle = findViewById<com.google.android.material.textview.MaterialTextView>(R.id.audioModeTitleText)
         when (ReadAloudPrefs.getPlaybackRouteMode(this)) {
             ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH -> {
+                audioModeTitle.setText(R.string.read_aloud_mode_bluetooth)
                 val connected = AudioRouteUtils.isBluetoothHeadsetConnected(this)
                 tv.setText(if (connected) R.string.bt_headset_connected else R.string.bt_headset_disconnected)
             }
-            ReadAloudPrefs.PlaybackRouteMode.NORMAL -> tv.setText(R.string.normal_mode_broadcast_status)
+            ReadAloudPrefs.PlaybackRouteMode.NORMAL -> {
+                audioModeTitle.setText(R.string.read_aloud_mode_normal)
+                tv.setText(R.string.normal_mode_broadcast_status)
+            }
         }
 
         val notifTv = findViewById<com.google.android.material.textview.MaterialTextView>(R.id.notifAccessStatusText)
-        notifTv.setText(if (isNotificationListenerEnabled()) R.string.notif_access_enabled else R.string.notif_access_disabled)
+        notifTv.text = if (isNotificationListenerEnabled()) "已开启" else "未开启"
 
         val ttsTv = findViewById<com.google.android.material.textview.MaterialTextView>(R.id.ttsEngineStatusText)
         ttsTv.text = buildTtsEngineStatusText()
@@ -272,6 +213,192 @@ class MainActivity : AppCompatActivity() {
             if (syncingLockedScreenSwitch) return@setOnCheckedChangeListener
             ReadAloudPrefs.setOnlyLockedOrScreenOffEnabled(this, isChecked)
         }
+    }
+
+    private fun openNotificationAccessSettings() {
+        startActivity(
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun showTtsEnginePicker() {
+        val services = packageManager.queryIntentServices(
+            Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE),
+            0
+        )
+        val items = services
+            .mapNotNull { it.serviceInfo?.packageName }
+            .distinct()
+            .map { pkg ->
+                val label = try {
+                    val ai = packageManager.getApplicationInfo(pkg, 0)
+                    packageManager.getApplicationLabel(ai).toString()
+                } catch (_: Throwable) {
+                    pkg
+                }
+                label to pkg
+            }
+            .sortedBy { it.first }
+
+        if (items.isEmpty()) {
+            Toast.makeText(
+                this,
+                "未找到可用的 TTS 引擎，请先安装一个（例如 Google 文字转语音）后再试。",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val current = getSharedPreferences("prefs", MODE_PRIVATE).getString("tts_engine", null)
+            ?: Settings.Secure.getString(contentResolver, "tts_default_synth")
+        val labels = items.map { (label, pkg) -> "$label\n$pkg" }.toTypedArray()
+        var selected = items.indexOfFirst { it.second == current }.coerceAtLeast(0)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.pick_tts_engine))
+            .setSingleChoiceItems(labels, selected) { _, which -> selected = which }
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val enginePkg = items[selected].second
+                getSharedPreferences("prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("tts_engine", enginePkg)
+                    .commit()
+                TtsForegroundService.reloadEngine(this, enginePkg)
+                updateStatusUi()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun exportConfiguration(uri: Uri) {
+        val enabled = ReadAloudPrefs.getEnabledPackages(this)
+        val known = ReadAloudPrefs.getKnownPackages(this)
+        val manual = ReadAloudPrefs.getManualIncludedPackages(this)
+        val hidden = ReadAloudPrefs.getHiddenPackages(this)
+        val configuredPackages = enabled + known + manual + hidden
+        val announcementModes = ReadAloudPrefs.getAnnouncementModes(this, configuredPackages)
+        val prefs = getSharedPreferences("prefs", MODE_PRIVATE)
+        val json = JSONObject()
+            .put("schemaVersion", 1)
+            .put("exportedAt", System.currentTimeMillis())
+            .put("masterEnabled", ReadAloudPrefs.isMasterEnabled(this))
+            .put("onlyLockedOrScreenOff", ReadAloudPrefs.isOnlyLockedOrScreenOffEnabled(this))
+            .put(
+                "playbackRoute",
+                if (ReadAloudPrefs.getPlaybackRouteMode(this) == ReadAloudPrefs.PlaybackRouteMode.NORMAL) {
+                    "normal"
+                } else {
+                    "bluetooth"
+                }
+            )
+            .put("ttsEngine", prefs.getString("tts_engine", null) ?: JSONObject.NULL)
+            .put("enabledPackages", JSONArray(enabled.sorted()))
+            .put("knownPackages", JSONArray(known.sorted()))
+            .put("manualIncludedPackages", JSONArray(manual.sorted()))
+            .put("hiddenPackages", JSONArray(hidden.sorted()))
+
+        val modesJson = JSONObject()
+        announcementModes.toSortedMap().forEach { (pkg, mode) ->
+            modesJson.put(
+                pkg,
+                if (mode == ReadAloudPrefs.AnnouncementMode.TITLE_ONLY) "title_only" else "detail"
+            )
+        }
+        json.put("announcementModes", modesJson)
+
+        try {
+            contentResolver.openOutputStream(uri)?.use { output ->
+                output.writer(Charsets.UTF_8).use { writer -> writer.write(json.toString(2)) }
+            } ?: throw IllegalStateException("无法打开文件")
+            Toast.makeText(this, "配置已导出", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+            Toast.makeText(this, "配置导出失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun importConfiguration(uri: Uri) {
+        try {
+            val content = contentResolver.openInputStream(uri)?.use { input ->
+                input.reader(Charsets.UTF_8).readText()
+            } ?: throw IllegalStateException("无法读取文件")
+            val json = JSONObject(content)
+            if (json.optInt("schemaVersion", 1) != 1) throw IllegalArgumentException("不支持的配置版本")
+
+            fun readPackages(key: String): Set<String> {
+                val array = json.optJSONArray(key) ?: JSONArray()
+                return buildSet {
+                    for (index in 0 until array.length()) {
+                        array.optString(index).trim().takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+
+            val modeJson = json.optJSONObject("announcementModes") ?: JSONObject()
+            val modes = buildMap {
+                modeJson.keys().forEach { pkg ->
+                    val mode = when (modeJson.optString(pkg)) {
+                        "title_only" -> ReadAloudPrefs.AnnouncementMode.TITLE_ONLY
+                        "detail" -> ReadAloudPrefs.AnnouncementMode.DETAIL
+                        else -> null
+                    }
+                    if (mode != null && pkg.isNotBlank()) put(pkg, mode)
+                }
+            }
+            val ttsEngine = if (json.has("ttsEngine") && !json.isNull("ttsEngine")) {
+                json.optString("ttsEngine").takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val configuration = ReadAloudPrefs.ImportedConfiguration(
+                masterEnabled = json.optBoolean("masterEnabled", false),
+                onlyLockedOrScreenOff = json.optBoolean("onlyLockedOrScreenOff", false),
+                playbackRoute = if (json.optString("playbackRoute") == "normal") {
+                    ReadAloudPrefs.PlaybackRouteMode.NORMAL
+                } else {
+                    ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH
+                },
+                enabledPackages = readPackages("enabledPackages"),
+                knownPackages = readPackages("knownPackages"),
+                manualIncludedPackages = readPackages("manualIncludedPackages"),
+                hiddenPackages = readPackages("hiddenPackages"),
+                announcementModes = modes,
+            )
+            ReadAloudPrefs.importConfiguration(this, configuration)
+            getSharedPreferences("prefs", MODE_PRIVATE).edit().apply {
+                if (ttsEngine == null) remove("tts_engine") else putString("tts_engine", ttsEngine)
+            }.apply()
+            if (ttsEngine != null) TtsForegroundService.reloadEngine(this, ttsEngine)
+            updateStatusUi()
+            Toast.makeText(this, "配置已导入", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+            Toast.makeText(this, "配置文件无效，未修改当前设置", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showPlaybackModePicker() {
+        val modes = arrayOf(
+            getString(R.string.read_aloud_mode_bluetooth),
+            getString(R.string.read_aloud_mode_normal)
+        )
+        val current = when (ReadAloudPrefs.getPlaybackRouteMode(this)) {
+            ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH -> 0
+            ReadAloudPrefs.PlaybackRouteMode.NORMAL -> 1
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.read_aloud_mode_title))
+            .setSingleChoiceItems(modes, current) { dialog, which ->
+                val mode = if (which == 0) {
+                    ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH
+                } else {
+                    ReadAloudPrefs.PlaybackRouteMode.NORMAL
+                }
+                ReadAloudPrefs.setPlaybackRouteMode(this, mode)
+                updateStatusUi()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun getMissingRequiredPermissions(): List<String> {
@@ -360,7 +487,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
             pkg
         }
-        return "${getString(R.string.tts_engine_label)}$label ($pkg)"
+        return label
     }
 
     private fun showManageAppsBottomSheet() {
@@ -370,9 +497,12 @@ class MainActivity : AppCompatActivity() {
         val addBtn = view.findViewById<MaterialButton>(R.id.addAppButton)
         val closeBtn = view.findViewById<MaterialButton>(R.id.closeButton)
         val toggleNotifiedBtn = view.findViewById<MaterialButton>(R.id.toggleNotifiedAppsButton)
+        val searchEdit = view.findViewById<TextInputEditText>(R.id.manageSearchEdit)
+        val searchLayout = view.findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.manageSearchLayout)
 
         lateinit var adapter: AppToggleAdapter
         var showNotifiedApps = false
+        var searchQuery = ""
         val launcherApps = getSystemService(LauncherApps::class.java)
         val commonNotificationPkgs = ReadAloudPrefs.commonNotificationPickerPackages()
         val manageListCollator = Collator.getInstance(Locale.CHINA).apply {
@@ -509,6 +639,12 @@ class MainActivity : AppCompatActivity() {
                 .distinct()
 
             val launcherSet = launcherPkgs.toSet()
+            fun matchesSearch(item: AppToggleItem): Boolean {
+                val query = searchQuery.trim()
+                return query.isBlank() ||
+                    item.appName.contains(query, ignoreCase = true) ||
+                    item.packageName.contains(query, ignoreCase = true)
+            }
 
             val selectedPkgs = (manualIncluded + enabledPkgs)
                 .asSequence()
@@ -558,7 +694,7 @@ class MainActivity : AppCompatActivity() {
 
             val selectedItems = selectedPkgs.mapNotNull { p ->
                 buildToggleItem(p, allowUnselectedSystem = false)
-            }.sortedWith(::compareManageAppItems)
+            }.filter(::matchesSearch).sortedWith(::compareManageAppItems)
 
             val notifiedItems = knownPkgs
                 .asSequence()
@@ -568,6 +704,7 @@ class MainActivity : AppCompatActivity() {
                 .filter { it !in selectedPkgs }
                 .distinct()
                 .mapNotNull { p -> buildToggleItem(p, allowUnselectedSystem = true) }
+                .filter(::matchesSearch)
                 .sortedWith(::compareManageAppItems)
                 .toList()
 
@@ -613,6 +750,23 @@ class MainActivity : AppCompatActivity() {
         )
         list.layoutManager = LinearLayoutManager(this)
         list.adapter = adapter
+        searchEdit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString().orEmpty()
+                refresh()
+            }
+        })
+        fun focusSearch() {
+            searchEdit.requestFocus()
+            searchEdit.post {
+                val inputMethod = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                inputMethod.showSoftInput(searchEdit, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        searchEdit.setOnClickListener { focusSearch() }
+        searchLayout.setOnClickListener { focusSearch() }
         toggleNotifiedBtn.setOnClickListener {
             showNotifiedApps = !showNotifiedApps
             refresh()
@@ -622,19 +776,19 @@ class MainActivity : AppCompatActivity() {
             val manualDialogPickView =
                 LayoutInflater.from(this).inflate(R.layout.dialog_pick_apps, null, false)
             val rv = manualDialogPickView.findViewById<RecyclerView>(R.id.pickAppList)
-            val searchEdit =
+            val pickSearchEdit =
                 manualDialogPickView.findViewById<TextInputEditText>(R.id.pickAppSearchEdit)
             val loadingText =
                 manualDialogPickView.findViewById<MaterialTextView>(R.id.pickAppLoadingText)
             val lm = LinearLayoutManager(this)
             rv.layoutManager = lm
             rv.visibility = View.GONE
-            searchEdit.isEnabled = false
+            pickSearchEdit.isEnabled = false
 
             val pickAdapter = PickAppAdapter(emptyList())
             rv.adapter = pickAdapter
 
-            searchEdit.addTextChangedListener(object : TextWatcher {
+            pickSearchEdit.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
@@ -699,7 +853,7 @@ class MainActivity : AppCompatActivity() {
                     pickAdapter.submitItems(pickItems)
                     loadingText.visibility = View.GONE
                     rv.visibility = View.VISIBLE
-                    searchEdit.isEnabled = true
+                    pickSearchEdit.isEnabled = true
                     dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = true
                 }
             }
