@@ -1,6 +1,7 @@
 package com.example.notificationreader2
 
 import android.content.Context
+import java.util.Calendar
 
 object ReadAloudPrefs {
     private const val PREFS = "prefs"
@@ -13,6 +14,8 @@ object ReadAloudPrefs {
     private const val KEY_MANUAL_INCLUDED = "read_aloud_manual_included"
     private const val KEY_HIDDEN = "read_aloud_hidden"
     private const val KEY_ANNOUNCEMENT_MODE_PREFIX = "read_aloud_announcement_mode_"
+    private const val KEY_TIME_START_PREFIX = "read_aloud_time_start_"
+    private const val KEY_TIME_END_PREFIX = "read_aloud_time_end_"
     /** 仅执行一次：为内置通讯应用写入默认「新消息提醒」并加入手动列表，便于首次打开即可管理 */
     private const val KEY_INITIAL_MANAGED_APPS_DONE = "read_aloud_initial_managed_apps_v1"
 
@@ -97,6 +100,32 @@ object ReadAloudPrefs {
         if (pkg.isBlank()) return
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         sp.edit().remove(announcementModeKey(pkg)).apply()
+    }
+
+    /** 每个应用的播报时间窗口，分钟范围为 [0, 1440]；默认全天。 */
+    fun getNotificationTimeWindow(context: Context, pkg: String): NotificationTimeWindow {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val start = sp.getInt(timeStartKey(pkg), 0).coerceIn(0, 1440)
+        val end = sp.getInt(timeEndKey(pkg), 1440).coerceIn(0, 1440)
+        return NotificationTimeWindow(start, end)
+    }
+
+    fun setNotificationTimeWindow(context: Context, pkg: String, startMinute: Int, endMinute: Int) {
+        if (pkg.isBlank()) return
+        val start = startMinute.coerceIn(0, 1440)
+        val end = endMinute.coerceIn(0, 1440)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(timeStartKey(pkg), start)
+            .putInt(timeEndKey(pkg), end)
+            .apply()
+    }
+
+    fun removeNotificationTimeWindow(context: Context, pkg: String) {
+        if (pkg.isBlank()) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(timeStartKey(pkg))
+            .remove(timeEndKey(pkg))
+            .apply()
     }
 
     fun rememberKnownPackage(context: Context, pkg: String) {
@@ -292,5 +321,32 @@ object ReadAloudPrefs {
 
     private fun announcementModeKey(pkg: String): String {
         return KEY_ANNOUNCEMENT_MODE_PREFIX + pkg
+    }
+
+    private fun timeStartKey(pkg: String) = KEY_TIME_START_PREFIX + pkg
+    private fun timeEndKey(pkg: String) = KEY_TIME_END_PREFIX + pkg
+}
+
+data class NotificationTimeWindow(val startMinute: Int, val endMinute: Int) {
+    fun containsNow(calendar: Calendar = Calendar.getInstance()): Boolean {
+        if (startMinute == 0 && endMinute == 1440) return true
+        val now = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+        return if (startMinute < endMinute) {
+            now >= startMinute && now < endMinute
+        } else if (startMinute > endMinute) {
+            now >= startMinute || now < endMinute
+        } else {
+            false
+        }
+    }
+
+    fun displayText(): String {
+        if (startMinute == 0 && endMinute == 1440) return "全天"
+        return "${formatMinute(startMinute)}–${formatMinute(endMinute)}"
+    }
+
+    private fun formatMinute(minute: Int): String {
+        if (minute == 1440) return "24:00"
+        return "%02d:%02d".format(minute / 60, minute % 60)
     }
 }

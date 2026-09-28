@@ -15,6 +15,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import android.app.TimePickerDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -490,6 +491,72 @@ class MainActivity : AppCompatActivity() {
         return label
     }
 
+    private fun showNotificationTimeDialog(pkg: String, onSaved: () -> Unit = {}) {
+        val content = LayoutInflater.from(this)
+            .inflate(R.layout.dialog_notification_time, null, false)
+        val startButton = content.findViewById<MaterialButton>(R.id.startTimeButton)
+        val endButton = content.findViewById<MaterialButton>(R.id.endTimeButton)
+        val allDaySwitch = content.findViewById<SwitchMaterial>(R.id.allDaySwitch)
+        val current = ReadAloudPrefs.getNotificationTimeWindow(this, pkg)
+        var startMinute = current.startMinute
+        var endMinute = current.endMinute
+
+        fun formatTime(minute: Int): String {
+            if (minute == 1440) return "24:00"
+            return "%02d:%02d".format(minute / 60, minute % 60)
+        }
+        fun updateTimeButtons() {
+            startButton.text = formatTime(startMinute)
+            endButton.text = formatTime(endMinute)
+        }
+        fun pickTime(initialMinute: Int, onSelected: (Int) -> Unit) {
+            val safeMinute = initialMinute.coerceIn(0, 1439)
+            TimePickerDialog(
+                this,
+                { _, hour, minute -> onSelected(hour * 60 + minute) },
+                safeMinute / 60,
+                safeMinute % 60,
+                true
+            ).show()
+        }
+        startButton.setOnClickListener {
+            pickTime(startMinute) {
+                startMinute = it
+                updateTimeButtons()
+            }
+        }
+        endButton.setOnClickListener {
+            pickTime(if (endMinute == 1440) 0 else endMinute) {
+                endMinute = it
+                updateTimeButtons()
+            }
+        }
+        updateTimeButtons()
+        allDaySwitch.isChecked = current.startMinute == 0 && current.endMinute == 1440
+        fun updatePickerEnabled() {
+            startButton.isEnabled = !allDaySwitch.isChecked
+            endButton.isEnabled = !allDaySwitch.isChecked
+            startButton.alpha = if (allDaySwitch.isChecked) 0.55f else 1f
+            endButton.alpha = if (allDaySwitch.isChecked) 0.55f else 1f
+        }
+        allDaySwitch.setOnCheckedChangeListener { _, _ -> updatePickerEnabled() }
+        updatePickerEnabled()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("设置播报时间")
+            .setView(content)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                if (allDaySwitch.isChecked) {
+                    ReadAloudPrefs.setNotificationTimeWindow(this, pkg, 0, 1440)
+                } else {
+                    ReadAloudPrefs.setNotificationTimeWindow(this, pkg, startMinute, endMinute)
+                }
+                onSaved()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun showManageAppsBottomSheet() {
         val view = LayoutInflater.from(this).inflate(R.layout.bottom_sheet_manage_apps, null, false)
         val emptyText = view.findViewById<com.google.android.material.textview.MaterialTextView>(R.id.emptyText)
@@ -565,7 +632,7 @@ class MainActivity : AppCompatActivity() {
                 packageManager.getApplicationInfo(pkg, 0)
             } catch (_: Throwable) {
                 null
-            } ?: return pkg in commonNotificationPkgs || pkg in ReadAloudPrefs.getKnownPackages(this)
+            } ?: return false
             if (!ai.enabled) return false
 
             if (android.os.Build.VERSION.SDK_INT >= 24 &&
@@ -661,16 +728,15 @@ class MainActivity : AppCompatActivity() {
                     // 可能是瞬态包/卸载中，直接跳过
                     null
                 }
-                if (ai == null && p !in commonNotificationPkgs && p !in knownPkgs) {
-                    return null
-                }
-                if (ai != null && !ai.enabled) return null
+                // 已卸载应用可能仍存在于历史通知/手动管理记录中，不再展示到应用列表。
+                if (ai == null) return null
+                if (!ai.enabled) return null
 
                 val enabled = ReadAloudPrefs.isReadEnabled(this, p)
                 // 默认隐藏系统应用/系统组件（列表更聚焦）；但如果用户已手动开启朗读，则保留展示，避免“开了却找不到”
-                val isSystem = ai != null &&
+                val isSystem =
                     (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-                val isUpdatedSystemApp = ai != null &&
+                val isUpdatedSystemApp =
                     (ai.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
                 val manuallyIncluded = manualIncluded.contains(p)
                 if (
@@ -688,7 +754,8 @@ class MainActivity : AppCompatActivity() {
                     appName = getAppLabel(p),
                     icon = getAppIcon(p),
                     enabled = enabled,
-                    announcementMode = ReadAloudPrefs.getAnnouncementMode(this, p)
+                    announcementMode = ReadAloudPrefs.getAnnouncementMode(this, p),
+                    notificationTimeWindow = ReadAloudPrefs.getNotificationTimeWindow(this, p)
                 )
             }
 
@@ -733,6 +800,9 @@ class MainActivity : AppCompatActivity() {
             onModeChange = { pkg, mode ->
                 ReadAloudPrefs.setAnnouncementMode(this, pkg, mode)
             },
+            onTimeChange = { pkg ->
+                showNotificationTimeDialog(pkg) { refresh() }
+            },
             onLongPress = { pkg ->
                 MaterialAlertDialogBuilder(this)
                     .setTitle("移除应用")
@@ -741,6 +811,7 @@ class MainActivity : AppCompatActivity() {
                         ReadAloudPrefs.removeManualIncludedPackage(this, pkg)
                         ReadAloudPrefs.setReadEnabled(this, pkg, false)
                         ReadAloudPrefs.removeAnnouncementMode(this, pkg)
+                        ReadAloudPrefs.removeNotificationTimeWindow(this, pkg)
                         ReadAloudPrefs.addHiddenPackage(this, pkg)
                         refresh()
                     }

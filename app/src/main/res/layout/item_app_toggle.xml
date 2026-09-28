@@ -45,6 +45,27 @@
         app:layout_constraintTop_toBottomOf="@id/appName"
         app:layout_constraintEnd_toStartOf="@id/announcementModeGroup" />
 
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/notificationTimeButton"
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:layout_marginTop="5dp"
+        android:background="@drawable/bg_notification_time_chip"
+        android:contentDescription="设置该应用的播报时间"
+        android:drawableStart="@drawable/ic_schedule_16"
+        android:drawableTint="@color/dashboard_primary"
+        android:drawablePadding="5dp"
+        android:gravity="start|center_vertical"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:textColor="@color/dashboard_primary"
+        android:textSize="12sp"
+        app:layout_constraintStart_toStartOf="@id/appName"
+        app:layout_constraintTop_toBottomOf="@id/packageName"
+        app:layout_constraintBottom_toBottomOf="parent" />
+
     <com.google.android.material.button.MaterialButtonToggleGroup
         android:id="@+id/announcementModeGroup"
         android:layout_width="wrap_content"

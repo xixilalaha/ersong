@@ -307,6 +307,19 @@ class TtsForegroundService : Service() {
             scheduleStop()
             return
         }
+        val sourcePackage = next.sourcePackage
+        if (sourcePackage != null &&
+            !ReadAloudPrefs.getNotificationTimeWindow(applicationContext, sourcePackage).containsNow()
+        ) {
+            Log.d(
+                TAG,
+                "drop queued item outside notification time window pkg=$sourcePackage " +
+                    "window=${ReadAloudPrefs.getNotificationTimeWindow(applicationContext, sourcePackage).displayText()}"
+            )
+            queue.removeFirst()
+            speakNextIfIdle()
+            return
+        }
         val sp = speaker ?: run {
             deactivateMediaSession()
             abandonDuckingAudioFocus()

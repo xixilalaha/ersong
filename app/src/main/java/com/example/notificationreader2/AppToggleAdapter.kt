@@ -11,6 +11,7 @@ import com.google.android.material.textview.MaterialTextView
 class AppToggleAdapter(
     private val onToggle: (pkg: String, enabled: Boolean) -> Unit,
     private val onModeChange: (pkg: String, mode: ReadAloudPrefs.AnnouncementMode) -> Unit,
+    private val onTimeChange: (pkg: String) -> Unit,
     private val onLongPress: (pkg: String) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -49,7 +50,7 @@ class AppToggleAdapter(
             HeaderVH(v)
         } else {
             val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app_toggle, parent, false)
-            VH(v, onToggle, onModeChange, onLongPress)
+            VH(v, onToggle, onModeChange, onTimeChange, onLongPress)
         }
     }
 
@@ -74,17 +75,27 @@ class AppToggleAdapter(
         itemView: View,
         private val onToggle: (pkg: String, enabled: Boolean) -> Unit,
         private val onModeChange: (pkg: String, mode: ReadAloudPrefs.AnnouncementMode) -> Unit,
+        private val onTimeChange: (pkg: String) -> Unit,
         private val onLongPress: (pkg: String) -> Unit
     ) : RecyclerView.ViewHolder(itemView) {
         private val icon: ImageView = itemView.findViewById(R.id.appIcon)
         private val name: MaterialTextView = itemView.findViewById(R.id.appName)
         private val pkg: MaterialTextView = itemView.findViewById(R.id.packageName)
         private val modeGroup: MaterialButtonToggleGroup = itemView.findViewById(R.id.announcementModeGroup)
+        private val timeButton: MaterialTextView = itemView.findViewById(R.id.notificationTimeButton)
 
         fun bind(item: AppToggleItem) {
             icon.setImageDrawable(item.icon)
             name.text = item.appName
             pkg.text = item.packageName
+            timeButton.visibility = if (item.enabled) View.VISIBLE else View.GONE
+            timeButton.text = item.notificationTimeWindow.displayText()
+            timeButton.contentDescription = if (item.enabled) {
+                "设置${item.appName}的播报时间，当前${item.notificationTimeWindow.displayText()}"
+            } else {
+                null
+            }
+            timeButton.setOnClickListener { onTimeChange(item.packageName) }
 
             modeGroup.clearOnButtonCheckedListeners()
             modeGroup.check(

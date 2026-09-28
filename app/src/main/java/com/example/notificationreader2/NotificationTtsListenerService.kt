@@ -100,6 +100,12 @@ class NotificationTtsListenerService : NotificationListenerService() {
             return
         }
 
+        val timeWindow = ReadAloudPrefs.getNotificationTimeWindow(applicationContext, pkg)
+        if (!timeWindow.containsNow()) {
+            Log.d(TAG, "skip outside notification time window pkg=$pkg window=${timeWindow.displayText()}")
+            return
+        }
+
         if (CallStateUtils.isCallActive(applicationContext)) {
             Log.d(TAG, "skip during phone call pkg=$pkg")
             return
