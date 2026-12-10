@@ -84,6 +84,24 @@ class SpeechQueueTest {
         assertEquals(listOf("A", "B", "C"), pendingTexts(queue))
     }
 
+    @Test fun timeWindowExpirationKeepsOtherAppsInOrder() {
+        val queue = SpeechQueue()
+        queue.enqueue(listOf(item("expired A"), item("allowed B").copy(sourcePackage = "other.app"),
+            item("expired C"), item("allowed D").copy(sourcePackage = "other.app")))
+        assertEquals(2, queue.discardPending { it.sourcePackage == "chat.app" })
+        assertEquals(listOf("allowed B", "allowed D"), pendingTexts(queue))
+    }
+
+    @Test fun expirationDoesNotInvalidateAlreadySpeakingItem() {
+        val queue = SpeechQueue()
+        queue.enqueue(listOf(item("active"), item("expired pending")))
+        val active = queue.begin()!!
+        assertEquals(1, queue.discardPending { true })
+        assertTrue(queue.isCurrent(active.token))
+        assertEquals("active", queue.finish(active.token)?.text)
+        assertNull(queue.begin())
+    }
+
     @Test fun beginDoesNotSubmitTwoItemsConcurrently() {
         val queue = SpeechQueue()
         queue.enqueue(listOf(item("A"), item("B")))

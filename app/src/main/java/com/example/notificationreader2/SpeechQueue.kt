@@ -57,6 +57,13 @@ internal class SpeechQueue(private val capacity: Int = 256) {
         if (requeue && item != null) pending.addFirst(item)
     }
 
+    /** Discard only pending items; an active utterance and its completion token remain valid. */
+    fun discardPending(predicate: (SpeechItem) -> Boolean): Int {
+        val before = pending.size
+        pending.removeAll(predicate)
+        return before - pending.size
+    }
+
     fun clearPending() = pending.clear()
     fun clear() { pending.clear(); active = null }
 }

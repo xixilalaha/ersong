@@ -355,6 +355,10 @@ class TtsForegroundService : Service() {
         }
     }
 
+    private fun isSourceAllowed(sourcePackage: String?): Boolean = sourcePackage == null ||
+        (ReadAloudPrefs.isReadEnabled(applicationContext, sourcePackage) &&
+            ReadAloudPrefs.getNotificationTimeWindow(applicationContext, sourcePackage).containsNow())
+
     private fun speakNextIfIdle() {
         if (destroyed || stopping) return
         syncCallStateListenerRegistration()
@@ -362,6 +366,12 @@ class TtsForegroundService : Service() {
         if (!canContinuePlayback()) {
             stopAllPlaybackAndSelf()
             return
+        }
+        // Recheck per-app schedules as queued messages may cross a time-window boundary.
+        val discarded = queue.discardPending { !isSourceAllowed(it.sourcePackage) }
+        if (discarded > 0) {
+            Log.d(TAG, "discard outside app playback settings count=$discarded")
+            syncCallStateListenerRegistration()
         }
         if (queue.isEmpty()) {
             deactivateMediaSession()
@@ -389,6 +399,11 @@ class TtsForegroundService : Service() {
                 !PlaybackEnvironmentGate.shouldAcceptNewPlayback(applicationContext)) {
                 queue.interrupt(requeue = false)
                 queue.clearPending()
+                speakNextIfIdle()
+                return@Runnable
+            }
+            if (!isSourceAllowed(active.item.sourcePackage)) {
+                queue.finish(token)
                 speakNextIfIdle()
                 return@Runnable
             }

@@ -8,5 +8,6 @@ data class AppToggleItem(
     val icon: Drawable?,
     var enabled: Boolean,
     var announcementMode: ReadAloudPrefs.AnnouncementMode,
+    val notificationTimeWindow: NotificationTimeWindow,
     val notificationCount: Long
 )
