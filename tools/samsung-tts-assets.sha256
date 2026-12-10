@@ -1,0 +1,11 @@
+1c8965c03bf3fb4924bff2c03ba35c756c1e4dd26407c8b3d5826b7acc4fca68  app/src/main/assets/samsung_tts/voice-g02/cache.tsv
+40f0dbe6a3854bf0bd6a38d442b681e13edb6a4fcc8acd8aaff4c1bc4200982f  app/src/main/assets/samsung_tts/voice-g02/cfg
+fe6112e117688cb918f238527fba7fd0758e30beca5ceeed2462da7a55190b4f  app/src/main/assets/samsung_tts/voice-g02/lng
+675c731722b1f56b7293c10296d0355d283eb7d4eeb60940fd529b5e0bb2bba8  app/src/main/assets/samsung_tts/voice-g02/regular.ivc
+a3b88535b844c7a4e4a8efba932ca9b1aa10c24a42671f220ea47462a3d97626  app/src/main/assets/samsung_tts/voice-l02/cache.tsv
+75b9f39a65806787287eece7d1e369a13171e90fdc7536c298bbac44d1e1386f  app/src/main/assets/samsung_tts/voice-l02/cfg
+fe6112e117688cb918f238527fba7fd0758e30beca5ceeed2462da7a55190b4f  app/src/main/assets/samsung_tts/voice-l02/lng
+c61556d881579e1559570f01440c3abfed63a73c0235db90d5b6c763fdb6d6e3  app/src/main/assets/samsung_tts/voice-l02/regular.ivc
+8eb9c8390d8fc72b438c74191cc1779b16ef4d85d4476723d7c7fd19d17bbbd3  app/src/main/jniLibs/arm64-v8a/libsamsungttse.so
+40d66c03110abb55614827da53bc79756a76b54dfd47f79799f6c77d6f8be45c  app/src/main/jniLibs/arm64-v8a/libsmtfeloader.so
+d15c84ff871af00475190f25a6a7cb74f632cb8cbef00b7e64cc7e54cca50a13  app/src/main/jniLibs/arm64-v8a/libsmtloader.so

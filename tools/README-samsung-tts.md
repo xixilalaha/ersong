@@ -2,18 +2,27 @@
 
 A = zho-CHN-l02（模型版本码 312500900）；B = zho-CHN-g02（模型版本码 312500000）。
 使用已在真机验证的三星 3.5.02.46 引擎、ARM64 原生库和原始模型。
-代码仓库只保存兼容层和设置功能，原生库、模型、密钥均被 Git 忽略。
+本分支已包含运行所需的 3 个 ARM64 原生库和 A/B 两套模型，共约 166 MiB。它们作为普通 Git 文件保存，克隆后即可构建，无需 Git LFS、原始 APK 或单独的测试 App。签名密钥和本机 SDK 配置仍由开发者自行配置。
 
 ## 本地构建
 
-准备三个已验证的原始 APK 后执行（脚本会校验 SHA-256）：
+安装 JDK 17、Android SDK 34，并通过 `local.properties` 的 `sdk.dir` 或 `ANDROID_HOME` 配置 SDK 路径后执行：
+
+```sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+Debug 构建不需要项目的 Release 签名密钥。Release 签名构建需自行准备 `keystore.properties` 和密钥库。当前包只支持 ARM64。
+
+`tools/samsung-tts-assets.sha256` 记录全部 11 个资源文件的 SHA-256。可在仓库根目录运行 `shasum -a 256 -c tools/samsung-tts-assets.sha256` 校验。构建前也会检查所需文件是否存在。
+
+## 从原始 APK 重新提取（可选）
+
+只有需要重新提取资源时才使用此脚本；正常克隆和构建无需执行。准备三个已验证的原始 APK 后运行，脚本会先校验 APK 的 SHA-256：
 
 ```sh
 python3 tools/prepare_samsung_tts.py /path/SamsungTTS.apk /path/SamsungTTSVoice_zh_CN_l02.apk /path/SamsungTTSVoice_zh_CN_g02.apk
-JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleRelease :app:testDebugUnitTest
 ```
-
-还需要常规 Android SDK local.properties，以及本地 release 签名配置。构建前会检查语音资源是否完整。当前包只支持 ARM64。
 
 ## 实现约定
 

@@ -14,7 +14,8 @@
 - 通话期间自动暂停或跳过播报。
 - 支持耳机/媒体暂停控制，停止当前语音并清空排队内容。
 - 从通知的消息快照提取新增消息，详细内容按顺序排队；只有“新消息提醒”合并待播提醒。
-- 支持选择系统中可用的 TTS 引擎，并兼容中文语音。
+- 内置三星中文 A/B 音色，可在“语音设置”切换音色、调整语速、音高和播报音量，并试听。
+- 支持选择系统中其他可用的 TTS 引擎。
 
 ## 工作流程
 
@@ -29,23 +30,27 @@
 
 ## 环境要求
 
-- Android 10（API 29）或更高版本
-- Android Studio / JDK 8+
-- 已安装并启用一个可用的 Android TTS 引擎
+- Android 10（API 29）或更高版本，ARM64 设备
+- Android Studio / JDK 17
 - 编译 SDK 34
+- 已内置中文 TTS 引擎和 A/B 语音数据，无需额外安装语音 App
 
 ## 构建
 
 ```bash
-git clone https://github.com/xixilalaha/ersong.git
+git clone --branch main-worktree-samsung-tts-integrated https://github.com/xixilalaha/ersong.git
 cd ersong
 
+# 通过 local.properties 的 sdk.dir 或 ANDROID_HOME 配置 Android SDK 路径
+
 # 运行单元测试
-./gradlew test
+./gradlew :app:testDebugUnitTest
 
 # 构建 Debug APK
-./gradlew assembleDebug
+./gradlew :app:assembleDebug
 ```
+
+本分支已直接包含三星引擎及 A/B 音色资源（约 166 MiB），无需另行下载或提取语音数据。资源版本和校验方式见 [三星语音构建说明](tools/README-samsung-tts.md)。
 
 生成的 Debug APK 位于：
 
@@ -59,7 +64,7 @@ Release 签名配置不包含在仓库中。需要签名构建时，请在本地
 
 1. 安装并打开应用。
 2. 在系统设置中开启“通知使用权”。
-3. 在系统中启用并准备中文 TTS 语音数据。
+3. 打开“语音设置”，选择内置 A/B 音色并试听；如选择外部引擎，需另外准备该引擎的中文语音。
 4. 在“管理朗读应用”中选择需要播报的应用。
 5. 打开“开启通知播报”，按需要选择蓝牙模式或正常模式。
 

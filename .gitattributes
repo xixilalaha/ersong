@@ -1,0 +1,3 @@
+# Keep bundled Samsung engine and voice data byte-identical on every platform.
+app/src/main/assets/samsung_tts/** binary
+app/src/main/jniLibs/**/*.so binary

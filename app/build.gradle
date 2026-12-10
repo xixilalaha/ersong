@@ -65,7 +65,7 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
 }
 
-// Fail at build time if the local-only engine or voice data has not been prepared.
+// Fail at build time if bundled engine or voice data is missing from the checkout.
 def verifySamsungTtsAssets = tasks.register('verifySamsungTtsAssets') {
     def required = ['libsamsungttse.so', 'libsmtloader.so', 'libsmtfeloader.so'].collect {
         file("src/main/jniLibs/arm64-v8a/$it")
@@ -78,7 +78,7 @@ def verifySamsungTtsAssets = tasks.register('verifySamsungTtsAssets') {
     doLast {
         def missing = required.findAll { !it.isFile() || it.length() == 0 }
         if (!missing.isEmpty()) {
-            throw new GradleException('Missing local Samsung TTS assets. Run tools/prepare_samsung_tts.py as documented in tools/README-samsung-tts.md.')
+            throw new GradleException('Missing bundled Samsung TTS assets. Restore the tracked files or follow tools/README-samsung-tts.md.')
         }
     }
 }
