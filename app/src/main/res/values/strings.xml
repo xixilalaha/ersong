@@ -30,6 +30,7 @@
     <string name="announcement_mode_off">关闭</string>
     <string name="announcement_mode_detail">详细内容</string>
     <string name="announcement_mode_title_only">新消息提醒</string>
+    <string name="app_notification_count">%1$s · 通知 %2$d 次</string>
     <string name="bt_headset_connected">蓝牙模式：耳机已连接（将播报）</string>
     <string name="bt_headset_disconnected">蓝牙模式：耳机未连接（暂不播报）</string>
     <string name="normal_mode_broadcast_status">正常模式：使用系统默认音频输出播报（无需连接蓝牙）</string>

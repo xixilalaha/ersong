@@ -84,7 +84,11 @@ class AppToggleAdapter(
         fun bind(item: AppToggleItem) {
             icon.setImageDrawable(item.icon)
             name.text = item.appName
-            pkg.text = item.packageName
+            pkg.text = itemView.context.getString(
+                R.string.app_notification_count,
+                item.packageName,
+                item.notificationCount
+            )
 
             modeGroup.clearOnButtonCheckedListeners()
             modeGroup.check(

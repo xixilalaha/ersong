@@ -4,216 +4,159 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
-import android.provider.Settings
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
+/** All state is confined to the main looper; engine callbacks are marshalled onto it. */
 class TtsSpeaker(
     context: Context,
     private val engineOverride: String? = null,
     private val onReady: (Boolean) -> Unit = {}
-) : TextToSpeech.OnInitListener {
-
+) {
     private val tag = "NotifTTS"
     private val appContext = context.applicationContext
-    private var tts: TextToSpeech? = null
-    @Volatile private var ready: Boolean = false
-    @Volatile private var pendingText: String? = null
-    private var pendingOnDone: (() -> Unit)? = null
-    private var createdAtMs: Long = 0L
-    private var initAttempts: Int = 0
-    private val doneCallbacks: ConcurrentHashMap<String, () -> Unit> = ConcurrentHashMap()
     private val handler = Handler(Looper.getMainLooper())
-    @Volatile private var listenerInstalled: Boolean = false
-    @Volatile private var stableVoice: Voice? = null
-    @Volatile private var speakCountSinceInit: Int = 0
+    private var tts: TextToSpeech? = null
+    private var ready = false
+    private var closed = false
+    private var engineGeneration = 0L
+    private var playbackGeneration = 0L
+    private var initAttempts = 0
+    private var createdAtMs = 0L
+    private var speakCountSinceInit = 0
+    private var stableVoice: Voice? = null
+    private val completionToken = Any()
+    private data class Completion(val text: String, val generation: Long, val callback: (Boolean) -> Unit)
+    private val completions = mutableMapOf<String, Completion>()
+
+    init { startInit() }
 
     fun isReady(): Boolean = ready
 
-    fun shouldRefreshAfterSpeak(): Boolean {
-        val ageMs = System.currentTimeMillis() - createdAtMs
-        return speakCountSinceInit >= MAX_SPEAKS_PER_SESSION || ageMs >= MAX_SESSION_AGE_MS
-    }
+    fun shouldRefreshAfterSpeak(): Boolean = speakCountSinceInit >= MAX_SPEAKS_PER_SESSION ||
+        SystemClock.elapsedRealtime() - createdAtMs >= MAX_SESSION_AGE_MS
 
-    init {
-        startInit("init")
-    }
-
-    private fun startInit(reason: String) {
-        initAttempts += 1
-        createdAtMs = System.currentTimeMillis()
+    private fun startInit() {
+        if (closed) return
+        val generation = ++engineGeneration
+        initAttempts++
+        createdAtMs = SystemClock.elapsedRealtime()
         ready = false
-        listenerInstalled = false
-        stableVoice = null
-        speakCountSinceInit = 0
-        val override = engineOverride?.takeIf { it.isNotBlank() }
-        val prefEngine = try {
-            appContext.getSharedPreferences("prefs", Context.MODE_PRIVATE)
-                .getString("tts_engine", null)
-        } catch (_: Throwable) {
-            null
-        }
-        val defaultEngine = try {
+        // Preserve explicit default-engine selection for Xiaomi/MIUI compatibility.
+        val selectedEngine = engineOverride?.takeIf { it.isNotBlank() } ?: try {
             Settings.Secure.getString(appContext.contentResolver, "tts_default_synth")
-        } catch (_: Throwable) {
-            null
-        }
-        val engineToUse = override ?: prefEngine ?: defaultEngine
-        Log.d(tag, "TTS startInit attempt=$initAttempts reason=$reason engine=$engineToUse pref=$prefEngine default=$defaultEngine")
-
-        // 在部分 MIUI 机型上，显式指定默认引擎更稳定
-        tts = try {
-            if (!engineToUse.isNullOrBlank()) {
-                TextToSpeech(appContext, this, engineToUse)
-            } else {
-                TextToSpeech(appContext, this)
+        } catch (_: RuntimeException) { null }
+        Log.d(tag, "TTS init attempt=$initAttempts engine=$selectedEngine")
+        val listener = TextToSpeech.OnInitListener { status ->
+            // Also handles synchronous failure during the TextToSpeech constructor.
+            handler.post {
+                if (!closed && generation == engineGeneration) configureEngine(status, generation)
             }
-        } catch (_: Throwable) {
-            TextToSpeech(appContext, this)
         }
+        try {
+            tts = if (selectedEngine.isNullOrBlank()) TextToSpeech(appContext, listener)
+                else TextToSpeech(appContext, listener, selectedEngine)
+        } catch (e: RuntimeException) {
+            Log.w(tag, "TTS constructor failed", e)
+            initializationFailed(generation)
+            return
+        }
+        handler.postDelayed({
+            if (!ready && !closed && generation == engineGeneration) initializationFailed(generation)
+        }, INIT_TIMEOUT_MS)
     }
 
-    override fun onInit(status: Int) {
-        Log.d(tag, "TTS onInit status=$status")
-        val engine = tts ?: run {
-            ready = false
-            onReady(false)
+    private fun configureEngine(status: Int, generation: Long) {
+        if (ready) return
+        val engine = tts
+        if (status != TextToSpeech.SUCCESS || engine == null) {
+            initializationFailed(generation)
             return
         }
-
-        if (status != TextToSpeech.SUCCESS) {
-            ready = false
-            onReady(false)
-            return
-        }
-
-        if (!listenerInstalled) {
+        try {
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
-
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId == null) return
-                    doneCallbacks.remove(utteranceId)?.invoke()
-                }
-
+                override fun onDone(utteranceId: String?) = complete(utteranceId, true, generation)
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    if (utteranceId == null) return
-                    doneCallbacks.remove(utteranceId)?.invoke()
-                }
-
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    if (utteranceId == null) return
-                    doneCallbacks.remove(utteranceId)?.invoke()
-                }
+                override fun onError(utteranceId: String?) = complete(utteranceId, false, generation)
+                override fun onError(utteranceId: String?, errorCode: Int) = complete(utteranceId, false, generation)
+                override fun onStop(utteranceId: String?, interrupted: Boolean) = complete(utteranceId, false, generation)
             })
-            listenerInstalled = true
-        }
-
-        try {
-            engine.setAudioAttributes(
-                AudioAttributes.Builder()
+            try {
+                engine.setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-        } catch (t: Throwable) {
-            Log.w(tag, "set audio attributes failed", t)
-        }
-
-        val candidates = listOf(
-            Locale.SIMPLIFIED_CHINESE,
-            Locale.CHINA,
-            Locale("zh", "CN")
-        )
-        var ok = false
-        var lastResult = TextToSpeech.LANG_NOT_SUPPORTED
-        for (loc in candidates) {
-            val r = engine.setLanguage(loc)
-            lastResult = r
-            if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) {
-                ok = true
-                break
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            } catch (e: RuntimeException) {
+                Log.w(tag, "set audio attributes failed", e)
             }
-        }
-        ready = ok
-        resetVoiceParams(engine)
-        stableVoice = try {
-            engine.voice
-        } catch (t: Throwable) {
-            Log.w(tag, "capture voice failed", t)
-            null
-        }
-        Log.d(tag, "TTS setLanguage zh result=$lastResult ready=$ready voice=${stableVoice?.name}")
-        onReady(ready)
-
-        // 不要在 onInit 回调栈里立刻 speak：部分机型首句会合成失败或无声；
-        // 延后到下一轮 Looper，并带上排队时保存的 onDone，避免前台队列卡住。
-        handler.post {
-            if (tts == null) return@post
-            val toSpeak = pendingText
-            val toDone = pendingOnDone
-            if (ready && !toSpeak.isNullOrBlank()) {
-                pendingText = null
-                pendingOnDone = null
-                speak(toSpeak, toDone)
+            val languageResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            if (languageResult < TextToSpeech.LANG_AVAILABLE) {
+                initializationFailed(generation)
+                return
             }
+            resetVoiceParams(engine)
+            stableVoice = try { engine.voice } catch (e: RuntimeException) {
+                Log.w(tag, "capture voice failed", e)
+                null
+            }
+            ready = true
+            onReady(true)
+        } catch (e: RuntimeException) {
+            Log.w(tag, "TTS configuration failed", e)
+            initializationFailed(generation)
         }
     }
 
-    fun speak(text: String) {
-        speak(text, onDone = null)
+    private fun initializationFailed(generation: Long) {
+        if (closed || generation != engineGeneration) return
+        // Invalidate callbacks from the failed instance before shutting it down.
+        ++engineGeneration
+        ready = false
+        val old = tts
+        tts = null
+        try { old?.shutdown() } catch (e: RuntimeException) { Log.w(tag, "TTS shutdown failed", e) }
+        if (initAttempts < MAX_INIT_ATTEMPTS) {
+            handler.postDelayed({ startInit() }, 500L)
+        } else {
+            Log.e(tag, "TTS initialization failed after $initAttempts attempts")
+            onReady(false)
+        }
     }
 
-    fun speak(text: String, onDone: (() -> Unit)?) {
-        val engine = tts ?: return
-        if (!ready) {
-            pendingText = text
-            pendingOnDone = onDone
-            val now = System.currentTimeMillis()
-            val ageMs = now - createdAtMs
-            Log.d(tag, "speak queued: not ready (len=${text.length}) ageMs=$ageMs attempts=$initAttempts")
-
-            if (ageMs > 5000 && initAttempts < 3) {
-                Log.d(tag, "TTS not ready too long, retry init")
-                try {
-                    engine.shutdown()
-                } catch (_: Throwable) {
-                }
-                tts = null
-                ready = false
-                startInit("retry_after_${ageMs}ms")
-            }
-            return
-        }
-        if (text.isBlank()) {
-            Log.d(tag, "speak ignored: blank text")
-            return
-        }
-
+    fun speak(text: String, onDone: (Boolean) -> Unit) {
+        val engine = tts
         val safeText = text.withTerminalPauseMarker()
+        if (!ready || engine == null || safeText.isBlank() || safeText.length > TextToSpeech.getMaxSpeechInputLength()) {
+            onDone(false)
+            return
+        }
         val utteranceId = "notif_${System.nanoTime()}"
-        Log.d(tag, "speak utteranceId=$utteranceId text='${text.take(140)}'")
-
+        completions[utteranceId] = Completion(text, playbackGeneration, onDone)
+        Log.d(tag, "speak id=$utteranceId chars=${text.length}")
         restoreStableVoice(engine)
         resetVoiceParams(engine)
-
-        if (onDone != null) {
-            doneCallbacks[utteranceId] = {
-                handler.postDelayed(onDone, text.tailGuardDelayMs())
-            }
+        val result = try {
+            engine.speak(safeText, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        } catch (e: RuntimeException) {
+            Log.w(tag, "TTS speak failed", e)
+            TextToSpeech.ERROR
         }
-        // 不打断：依次播报
-        val result = engine.speak(safeText, TextToSpeech.QUEUE_ADD, null, utteranceId)
-        if (result != TextToSpeech.SUCCESS) {
-            Log.w(tag, "speak failed result=$result utteranceId=$utteranceId")
-            doneCallbacks.remove(utteranceId)?.invoke()
-        } else {
-            speakCountSinceInit += 1
+        if (result != TextToSpeech.SUCCESS) complete(utteranceId, false, engineGeneration)
+        else speakCountSinceInit++
+    }
+
+    private fun complete(id: String?, success: Boolean, engineId: Long) {
+        handler.post {
+            if (closed || engineId != engineGeneration) return@post
+            val completion = completions.remove(id) ?: return@post
+            handler.postAtTime({
+                if (!closed && completion.generation == playbackGeneration) completion.callback(success)
+            }, completionToken, SystemClock.uptimeMillis() + if (success) completion.text.tailGuardDelayMs() else 0L)
         }
     }
 
@@ -263,34 +206,29 @@ class TtsSpeaker(
         }
     }
 
-    fun shutdown() {
-        val engine = tts ?: return
-        tts = null
-        ready = false
-        pendingText = null
-        pendingOnDone = null
-        doneCallbacks.clear()
-        listenerInstalled = false
-        stableVoice = null
-        speakCountSinceInit = 0
-        Log.d(tag, "TTS shutdown")
-        // 部分引擎的 onDone 回调早于真实音频结束；此处不要 stop()，避免切断尾音
-        engine.shutdown()
+    fun stopNow() {
+        ++playbackGeneration
+        completions.clear()
+        handler.removeCallbacksAndMessages(completionToken)
+        try { tts?.stop() } catch (e: RuntimeException) { Log.w(tag, "TTS stop failed", e) }
     }
 
-    fun stopNow() {
-        val engine = tts ?: return
-        pendingText = null
-        pendingOnDone = null
-        doneCallbacks.clear()
-        try {
-            engine.stop()
-        } catch (t: Throwable) {
-            Log.w(tag, "TTS stop failed", t)
-        }
+    fun shutdown() {
+        if (closed) return
+        closed = true
+        ready = false
+        ++engineGeneration
+        ++playbackGeneration
+        completions.clear()
+        handler.removeCallbacksAndMessages(null)
+        val engine = tts
+        tts = null
+        try { engine?.shutdown() } catch (e: RuntimeException) { Log.w(tag, "TTS shutdown failed", e) }
     }
 
     companion object {
+        private const val MAX_INIT_ATTEMPTS = 3
+        private const val INIT_TIMEOUT_MS = 5_000L
         private const val MAX_SPEAKS_PER_SESSION = 12
         private const val MAX_SESSION_AGE_MS = 10 * 60 * 1000L
     }

@@ -6,41 +6,22 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.app.NotificationCompat
 
 class NotificationTtsListenerService : NotificationListenerService() {
 
-    private var speaker: TtsSpeaker? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val recentSpoken = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean {
-            return size > MAX_RECENT_SPOKEN
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        Log.d(TAG, "onCreate")
-        speaker = TtsSpeaker(this) { ready ->
-            Log.d(TAG, "TTS ready=$ready")
-        }
-    }
+    private val messageTracker = NotificationMessageTracker()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.d(TAG, "onListenerConnected (notification access granted)")
-        if (speaker == null) {
-            speaker = TtsSpeaker(this) { ready ->
-                Log.d(TAG, "TTS ready=$ready")
-            }
-        }
         handler.postDelayed({ processRecentActiveNotifications() }, ACTIVE_SCAN_DELAY_MS)
     }
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
         handler.removeCallbacksAndMessages(null)
-        speaker?.shutdown()
-        speaker = null
         super.onDestroy()
     }
 
@@ -60,6 +41,7 @@ class NotificationTtsListenerService : NotificationListenerService() {
         Log.d(TAG, "active scan count=${notifications.size}")
         notifications
             .filter { now - it.postTime in 0..ACTIVE_NOTIFICATION_GRACE_MS }
+            .sortedBy { it.postTime }
             .forEach { processNotification(it, source = "active") }
     }
 
@@ -73,7 +55,7 @@ class NotificationTtsListenerService : NotificationListenerService() {
             (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         Log.d(
             TAG,
-            "$source raw pkg=$pkg id=${sbn.id} key=${sbn.key.take(80)} ongoing=${sbn.isOngoing} " +
+            "$source raw pkg=$pkg id=${sbn.id} ongoing=${sbn.isOngoing} " +
                 "foregroundService=$isForegroundService postTime=${sbn.postTime}"
         )
 
@@ -82,6 +64,12 @@ class NotificationTtsListenerService : NotificationListenerService() {
         if (isForegroundService) {
             Log.d(TAG, "skip foreground-service notification pkg=$pkg id=${sbn.id}")
             return
+        }
+
+        // 只在实时回调中累计。连接监听器时扫描 activeNotifications 是补播检查，
+        // 同一条通知可能已经在 onNotificationPosted 中统计过，不能重复计数。
+        if (source == "posted") {
+            NotificationStatsPrefs.incrementNotificationCount(applicationContext, pkg)
         }
 
         // 记录“确实发过通知”的应用，用于管理列表数据源
@@ -125,89 +113,70 @@ class NotificationTtsListenerService : NotificationListenerService() {
 
         val appName = appNameForPackage(pkg)
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val kind = resolveAnnouncementKind(sbn, notification, title)
-        val announcements = extractAnnouncements(sbn, notification, appName, title, kind)
-
-        Log.d(
-            TAG,
-            "parsed app='$appName' title='${title.take(80)}' kind=$kind announcements=${announcements.size} " +
-                "preview='${announcements.joinToString(" | ").take(160)}'"
-        )
+        val reminderOnly = ReadAloudPrefs.getAnnouncementMode(applicationContext, pkg) ==
+            ReadAloudPrefs.AnnouncementMode.TITLE_ONLY
+        val (snapshotType, snapshot) = extractSnapshot(sbn, notification, reminderOnly)
+        val trackerKey = "${sbn.key}|$snapshotType"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val delta = messageTracker.newMessages(trackerKey, snapshot, now)
+        val announcements = delta.map { message ->
+            if (reminderOnly) formatNewMessageOnly(appName)
+            else formatDetailed(appName, title, message.text, message.sender)
+        }
+        Log.d(TAG, "parsed pkg=$pkg source=$snapshotType snapshot=${snapshot.size} new=${delta.size}")
         if (announcements.isEmpty()) {
-            Log.d(TAG, "skip empty announcement pkg=$pkg category=${notification.category}")
+            messageTracker.remember(trackerKey, snapshot, now)
             return
         }
 
-        // MIUI/部分 ROM 会限制后台绑定 TTS，引导到前台服务朗读更稳定。
-        // 同一条聚合通知快速更新时，用 notification key 合并尚未播报的旧版本。
-        TtsForegroundService.start(applicationContext, announcements, sbn.key, sbn.packageName)
+        // Details are deltas: append them, never replace previously queued details for this key.
+        // Only the content-free reminder may coalesce pending reminders.
+        try {
+            TtsForegroundService.start(applicationContext, announcements, sbn.key, pkg, reminderOnly)
+            messageTracker.remember(trackerKey, snapshot, now)
+        } catch (e: RuntimeException) {
+            // A failed service start must not mark the snapshot as delivered.
+            Log.e(TAG, "cannot start notification playback pkg=$pkg", e)
+        }
     }
 
-    private fun extractAnnouncements(
+    @Suppress("DEPRECATION")
+    private fun extractSnapshot(
         sbn: StatusBarNotification,
         notification: Notification,
-        appName: String,
-        title: String,
-        kind: AnnouncementKind
-    ): List<String> {
-        val extras = notification.extras ?: return emptyList()
-
-        if (kind == AnnouncementKind.APP_NEW_MESSAGE_ONLY) {
-            return listOf(formatNewMessageOnly(appName))
-                .filter { rememberIfNew(sbn.key, sbn.postTime, it) }
-        }
-
-        val result = mutableListOf<String>()
-
-        val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        if (messages != null) {
-            for (message in Notification.MessagingStyle.Message.getMessagesFromBundleArray(messages)) {
+        reminderOnly: Boolean
+    ): Pair<String, List<NotificationMessage>> {
+        if (reminderOnly) return "reminder" to listOf(NotificationMessage("reminder", timestamp = sbn.postTime))
+        val extras = notification.extras
+        // The framework bundle-array parser is public only from API 30; Compat supports API 29.
+        val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            ?.messages.orEmpty().mapNotNull { message ->
                 val text = message.text?.toString()?.trim().orEmpty()
-                if (text.isBlank()) continue
-                result.add(formatDetailed(appName, title, text))
+                if (text.isBlank()) null else {
+                    val person = message.person
+                    val sender = person?.name?.toString().orEmpty()
+                    NotificationMessage(text, sender, message.timestamp.takeIf { it > 0 },
+                        person?.key ?: person?.uri ?: sender)
+                }
             }
-        }
-
-        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        if (!textLines.isNullOrEmpty()) {
-            for (line in textLines) {
-                val text = line?.toString()?.trim().orEmpty()
-                if (text.isNotBlank()) result.add(formatDetailed(appName, title, text))
+        // MessagingStyle and textLines often describe the SAME messages. Use one representation.
+        if (messages.isNotEmpty()) return "messages" to messages
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            .orEmpty().mapNotNull { line ->
+                line?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { NotificationMessage(it) }
             }
-        }
-
-        if (result.isEmpty()) {
-            val text = (
-                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)
-            )?.toString()?.trim().orEmpty()
-            if (text.isNotBlank()) {
-                result.add(formatDetailed(appName, title, text))
-            }
-        }
-
-        return result
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .filter { rememberIfNew(sbn.key, sbn.postTime, it) }
+        if (lines.isNotEmpty()) return "lines" to lines
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        // Plain notifications expose no message ID: a new postTime is treated as a new event.
+        return "plain" to if (text.isBlank()) emptyList() else
+            listOf(NotificationMessage(text, timestamp = sbn.postTime, senderId = title))
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun resolveAnnouncementKind(
-        sbn: StatusBarNotification,
-        notification: Notification,
-        title: String
-    ): AnnouncementKind {
-        return when (ReadAloudPrefs.getAnnouncementMode(applicationContext, sbn.packageName)) {
-            ReadAloudPrefs.AnnouncementMode.TITLE_ONLY -> AnnouncementKind.APP_NEW_MESSAGE_ONLY
-            ReadAloudPrefs.AnnouncementMode.DETAIL -> AnnouncementKind.APP_TITLE_DETAIL
-        }
-    }
-
-    private fun formatDetailed(appName: String, title: String, detail: String): String {
+    private fun formatDetailed(appName: String, title: String, detail: String, sender: String): String {
         val spokenDetail = SpeechTextNormalizer.normalizeIsolatedContent(detail)
-        return joinNotBlank(appName, title, spokenDetail)
+        return joinNotBlank(appName, title, sender.takeUnless { it == title }.orEmpty(), spokenDetail)
     }
 
     private fun formatNewMessageOnly(appName: String): String {
@@ -232,51 +201,10 @@ class NotificationTtsListenerService : NotificationListenerService() {
         }
     }
 
-    private fun rememberIfNew(notificationKey: String, postTime: Long, text: String): Boolean {
-        val now = System.currentTimeMillis()
-        val cutoff = now - RECENT_TTL_MS
-        val iterator = recentSpoken.entries.iterator()
-        while (iterator.hasNext()) {
-            if (iterator.next().value < cutoff) iterator.remove()
-        }
-
-        // 微信等 MessagingStyle 通知常在同一摘要上连续多次 onNotificationPosted，且 postTime 每次刷新。
-        // 若去重键含 postTime，同一句正文会被当成「新通知」重复入队。详情类播报用 key+正文 即可。
-        // 「仅新消息」模式多条文案相同，仍须带 postTime 区分。
-        val key = dedupeKey(notificationKey, postTime, text)
-        if (recentSpoken.containsKey(key)) {
-            Log.d(TAG, "dedupe skip key=${key.take(120)}")
-            return false
-        }
-        recentSpoken[key] = now
-        return true
-    }
-
-    /** 与 [formatNewMessageOnly] 一致：应用名 +「你有一条新消息」，不含详情里的「：」。 */
-    private fun isGenericNewMessageOnlyAnnouncement(text: String): Boolean {
-        val t = text.trim()
-        if (t.isEmpty()) return false
-        return t.contains("你有一条新消息") && !t.contains("：")
-    }
-
-    private fun dedupeKey(notificationKey: String, postTime: Long, text: String): String {
-        return if (isGenericNewMessageOnlyAnnouncement(text)) {
-            "$notificationKey|$postTime|$text"
-        } else {
-            "$notificationKey|$text"
-        }
-    }
-
     companion object {
         private const val TAG = "NotifTTS"
-        private const val MAX_RECENT_SPOKEN = 200
-        private const val RECENT_TTL_MS = 2 * 60 * 1000L
         private const val ACTIVE_SCAN_DELAY_MS = 500L
         private const val ACTIVE_NOTIFICATION_GRACE_MS = 2 * 60 * 1000L
     }
 
-    private enum class AnnouncementKind {
-        APP_TITLE_DETAIL,
-        APP_NEW_MESSAGE_ONLY
-    }
 }

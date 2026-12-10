@@ -552,7 +552,8 @@ class MainActivity : AppCompatActivity() {
                     appName = getAppLabel(p),
                     icon = getAppIcon(p),
                     enabled = enabled,
-                    announcementMode = ReadAloudPrefs.getAnnouncementMode(this, p)
+                    announcementMode = ReadAloudPrefs.getAnnouncementMode(this, p),
+                    notificationCount = NotificationStatsPrefs.getNotificationCount(this, p)
                 )
             }
 

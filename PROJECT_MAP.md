@@ -63,9 +63,9 @@
 重点函数：
 
 - `onNotificationPosted(sbn)`：通知入口，所有通知先到这里。
-- `extractAnnouncements(sbn, notification, title)`：解析通知内容。
-- `joinSenderAndText(sender, text)`：把发送者和正文拼成朗读文本。
-- `rememberIfNew(notificationKey, text)`：短时间去重。
+- `extractSnapshot(sbn, notification, reminderOnly)`：解析通知内容。
+- `formatDetailed(appName, title, detail, sender)`：把发送者和正文拼成朗读文本。
+- `NotificationMessageTracker.newMessages()` / `remember()`：按消息身份提取增量，在服务启动成功后记录快照。
 
 新人要注意：
 
@@ -88,7 +88,7 @@
 
 - 收到要朗读的文本。
 - 维护待播队列。
-- 同一条聚合通知快速更新时，合并尚未朗读的旧内容。
+- 详细消息增量追加；只合并同一通知下待播的“新消息提醒”。
 - 确保 TTS speaker 已初始化。
 - 一条播完后再播下一条。
 - 如果 TTS 没有回调完成，用看门狗避免队列卡死。
@@ -98,20 +98,20 @@
 
 - `onCreate()`：创建服务和 TTS speaker。
 - `onStartCommand(intent, flags, startId)`：接收新的朗读任务或重载 TTS 引擎。
-- `enqueue(collapseKey, texts)`：把新文本放入队列，并合并/限制队列。
+- `enqueue(collapseKey, texts, sourcePackage, replacePending)`：分段并交给 `SpeechQueue`，按类型追加或合并。
 - `rebuildSpeakerIfNeeded(desired, force)`：按用户选择的 TTS 引擎创建 speaker。
 - `speakNextIfIdle()`：如果当前没在播，就取下一条朗读。
 - `scheduleStop()`：空闲后延迟停止服务。
 - `start(context, text)`：外部传入单条朗读任务。
-- `start(context, texts, collapseKey)`：外部传入多条朗读任务，并支持同通知合并。
+- `start(context, texts, collapseKey, sourcePackage, replacePending)`：外部传入增量文本和明确的合并策略。
 - `reloadEngine(context, enginePkg)`：用户切换 TTS 引擎后重建 speaker。
 
 新人要注意：
 
 - 队列里的 `collapseKey` 通常来自通知的 `sbn.key`。
-- 同一条聚合通知快速更新时，尚未播报的旧版本会被新版本替换，避免 TTS 一直朗读过期计数。
-- 这个策略更偏“实时稳定”，不等于“保证逐条不漏”。
-- 如果以后要做“完整播报模式”，这里的 `enqueue()` 是重点改动位置。
+- 详细消息不能按 `collapseKey` 删除旧待播项：监听器传入的是增量，并非完整快照。
+- `SpeechQueue` 的活动播放 token 用于隔离旧回调；停止、超时、重载引擎时必须同步使旧 token 失效。
+- 蓝牙模式同时检查提交前连接状态、设备移除回调和音频即将外放广播；实际 TTS 音频路由由系统决定。
 
 ### app/src/main/java/com/example/notificationreader2/TtsSpeaker.kt
 
@@ -130,8 +130,8 @@ TTS 引擎封装。它直接和 Android `TextToSpeech` API 打交道。
 
 重点函数：
 
-- `startInit(reason)`：初始化 TTS 引擎。
-- `onInit(status)`：TTS 初始化完成回调。
+- `startInit()`：初始化 TTS 引擎，每次最多等待 5 秒，总共最多 3 次。
+- `configureEngine(status, generation)`：处理初始化结果，忽略旧引擎回调。
 - `isReady()`：判断 TTS 是否可用。
 - `speak(text, onDone)`：真正提交一条文本给 TTS。
 - `withTerminalPauseMarker()`：给文本补句尾停顿。
@@ -402,66 +402,43 @@ Android 清单文件，声明权限、Activity、Service。
 
 中间的第 8、9、10 条消息是否能被读到，取决于 QQ 是否把它们放进了最新通知的 `EXTRA_MESSAGES` 或 `EXTRA_TEXT_LINES`。
 
-如果通知 extras 里有完整消息列表，`extractAnnouncements()` 有机会解析出来。  
+如果通知 extras 里有完整消息列表，`extractSnapshot()` 有机会解析出来。
 如果通知 extras 里只有最新摘要，应用就只能读到最新摘要。
 
 ### 3. 当前 TTS 队列策略
 
-当前队列策略偏向“稳定、不过度堆积”：
+详细消息按 FIFO 顺序追加，已接收的待播内容不会因为同一通知更新而删除。只有“新消息提醒”模式使用 `replacePending` 合并同 key 的待播提醒。
 
-- `NotificationTtsListenerService` 把同一次通知解析出的多条文本交给 `TtsForegroundService`。
-- `TtsForegroundService` 使用通知 key 作为 `collapseKey`。
-- 同一个 `collapseKey` 的旧待播内容会被新内容替换。
-- 队列最多保留 `MAX_QUEUE_ITEMS` 条，避免消息爆发时越积越多。
+- `NotificationMessageTracker` 根据通知 key、发送者标识、消息时间、原始正文及相同消息出现次数去重；缺少时间的消息列表比较前后快照重叠。
+- `SpeechQueue` 保存最多 256 个待播片段，满时拒绝新片段并记录数量，不覆盖已经接收的内容。
+- `SpeechChunks` 将长内容分为最多 240 个 UTF-16 单元的片段，避免超出 TTS 输入限制，并按长度设置看门狗。
+- 每次播放有唯一 token。错误/超时先停止旧语音，当前片段最多重试一次；晚到的完成回调不能推进新播放。
+- 初始化失败最多重试 3 次，最终失败提示用户并结束服务，不再无限轮询。
 
-这样做的好处：
+### 4. 仍然无法保证完整播报的情况
 
-- TTS 不会慢慢朗读大量过期状态。
-- 连续消息时更不容易拖到几十秒以后才播。
-- 对小米等厂商 TTS 引擎更稳定，减少连续合成后的音色异常。
-
-代价：
-
-- 如果旧待播内容里有具体消息，而新通知只剩摘要，旧内容可能被替换掉。
-- 它适合“实时播报最新通知”，不适合追求“每条群消息绝对不漏”。
-
-### 4. 如果以后要做“完整播报模式”
-
-可以考虑新增一个用户设置：
-
-```text
-实时模式：同一通知 key 只保留最新待播内容，当前更接近这个策略。
-完整模式：尽量保留已经解析出的每条具体消息，只对摘要类通知做覆盖。
-```
-
-完整模式的大致改动方向：
-
-- 在 `NotificationTtsListenerService.extractAnnouncements()` 里尽量拆出消息级别的数据。
-- 给每条消息生成指纹，例如 `通知key + 发送者 + 正文 + 时间`。
-- 在 `rememberIfNew()` 里按消息指纹去重。
-- 在 `TtsForegroundService.enqueue()` 里不要简单按通知 key 替换所有旧内容，而是只替换“摘要类”或重复内容。
-- 必要时在 `ReadAloudPrefs` 里保存用户选择的播报模式。
+系统只提供最后一条正文、消息列表没有足够身份信息、队列达到上限、用户主动停止/解锁、通话或蓝牙断开、进程被系统杀死，都可能使部分消息无法播报。队列和去重状态只存在内存中，未读取聊天数据库，也不需要 root。
 
 ## 常见改动要去哪改
 
 | 需求 | 文件 | 函数名 / 位置 |
 | --- | --- | --- |
-| 想改通知解析策略，比如优先读 `EXTRA_MESSAGES` 还是 `EXTRA_TEXT_LINES` | `NotificationTtsListenerService.kt` | `extractAnnouncements()` |
-| 想处理群聊多人快速发消息时的漏报问题 | `NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | `extractAnnouncements()`、`rememberIfNew()`、`enqueue()` |
-| 想区分“完整播报模式”和“实时最新模式” | `ReadAloudPrefs.kt`、`MainActivity.kt`、`NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | 新增偏好项、增加 UI 开关、调整 `extractAnnouncements()` 和 `enqueue()` |
-| 想改“发送者：正文”的拼接格式 | `NotificationTtsListenerService.kt` | `joinSenderAndText()` |
-| 想改通知去重时间，比如 2 分钟太长/太短 | `NotificationTtsListenerService.kt` | `RECENT_TTL_MS`、`rememberIfNew()` |
-| 想改哪些通知不朗读，比如过滤群名、过滤空内容 | `NotificationTtsListenerService.kt` | `onNotificationPosted()`、`extractAnnouncements()` |
+| 想改通知解析策略，比如优先读 `EXTRA_MESSAGES` 还是 `EXTRA_TEXT_LINES` | `NotificationTtsListenerService.kt` | `extractSnapshot()` |
+| 想处理群聊多人快速发消息时的漏报问题 | `NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | `extractSnapshot()`、`NotificationMessageTracker.newMessages()`、`SpeechQueue.enqueue()` |
+| 想区分“完整播报模式”和“实时最新模式” | `ReadAloudPrefs.kt`、`MainActivity.kt`、`NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | 新增偏好项、增加 UI 开关、调整 `extractSnapshot()` 和 `enqueue()` |
+| 想改“发送者：正文”的拼接格式 | `NotificationTtsListenerService.kt` | `formatDetailed()` |
+| 想改通知去重保存时间 | `NotificationMessageTracker.kt` | `ttlMs`（默认 10 分钟） |
+| 想改哪些通知不朗读，比如过滤群名、过滤空内容 | `NotificationTtsListenerService.kt` | `onNotificationPosted()`、`extractSnapshot()` |
 | 想记录通知 extras 里到底有哪些字段，方便分析 QQ/微信通知格式 | `NotificationTtsListenerService.kt` | `onNotificationPosted()` 中增加调试日志 |
 | 想改蓝牙模式的判断条件 | `AudioRouteUtils.kt` | `isBluetoothHeadsetConnected()` |
 | 想改“只有蓝牙时播报/普通模式”的逻辑 | `NotificationTtsListenerService.kt`、`ReadAloudPrefs.kt` | `onNotificationPosted()`、`getPlaybackRouteMode()` |
 | 想改 TTS 队列合并策略，比如是否按通知 key 覆盖旧内容 | `TtsForegroundService.kt` | `enqueue()` |
-| 想改 TTS 队列最大长度 | `TtsForegroundService.kt` | `MAX_QUEUE_ITEMS` |
-| 想保留具体消息、只覆盖聚合摘要 | `NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | `extractAnnouncements()`、`enqueue()` |
+| 想改 TTS 队列最大长度 | `SpeechQueue.kt` | `capacity`（默认 256） |
+| 想保留具体消息、只覆盖聚合摘要 | `NotificationTtsListenerService.kt`、`TtsForegroundService.kt` | `extractSnapshot()`、`enqueue()` |
 | 想改一条播完后多久播下一条 | `TtsSpeaker.kt` | `tailGuardDelayMs()` |
 | 想改 TTS 句尾停顿处理 | `TtsSpeaker.kt` | `withTerminalPauseMarker()` |
 | 想改 TTS 语速或音调 | `TtsSpeaker.kt` | `speak()` 里 `setSpeechRate()`、`setPitch()` |
-| 想改 TTS 初始化语言 | `TtsSpeaker.kt` | `onInit()` 里的 `candidates` |
+| 想改 TTS 初始化语言 | `TtsSpeaker.kt` | `configureEngine()` 的 `Locale.SIMPLIFIED_CHINESE` |
 | 想改 TTS 引擎选择弹窗 | `MainActivity.kt` | `pickTtsEngineButton.setOnClickListener { ... }` |
 | 想改切换 TTS 引擎后的重载逻辑 | `TtsForegroundService.kt` | `reloadEngine()`、`rebuildSpeakerIfNeeded()` |
 | 想改前台服务通知标题/内容 | `TtsForegroundService.kt` | `buildNotification()` |
@@ -496,7 +473,7 @@ Android 清单文件，声明权限、Activity、Service。
   -> ReadAloudPrefs 保存包名
   -> 通知到达
   -> NotificationTtsListenerService 检查包名和播放模式
-  -> extractAnnouncements 解析文本
+  -> extractSnapshot 解析快照，NotificationMessageTracker 提取增量
   -> TtsForegroundService 排队
   -> TtsSpeaker 朗读
 ```
