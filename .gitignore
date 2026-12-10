@@ -48,3 +48,7 @@ Thumbs.db
 
 # Log
 *.log
+
+# Locally supplied Samsung binaries/models
+/app/src/main/assets/samsung_tts/
+/app/src/main/jniLibs/

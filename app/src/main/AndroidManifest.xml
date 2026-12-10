@@ -39,6 +39,19 @@
         </activity>
 
         <service
+            android:name=".SamsungTtsService"
+            android:label="@string/builtin_samsung_engine"
+            android:process=":samsung_tts"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="android.speech.tts" android:resource="@xml/samsung_tts_engine" />
+        </service>
+        <activity android:name=".SpeechSettingsActivity" android:exported="false" />
+
+        <service
             android:name=".NotificationTtsListenerService"
             android:exported="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

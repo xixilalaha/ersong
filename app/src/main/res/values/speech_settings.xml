@@ -1,0 +1,25 @@
+<resources>
+    <string name="speech_settings_title">语音设置</string>
+    <string name="speech_settings_hint">调整音色与声音，设置自动保存。</string>
+    <string name="builtin_samsung_engine">内置三星语音</string>
+    <string name="speech_voice_label">音色</string>
+    <string name="speech_voice_a">A · 语音 1</string>
+    <string name="speech_voice_b">B · 语音 2</string>
+    <string name="speech_rate">语速</string>
+    <string name="speech_pitch">音高</string>
+    <string name="speech_volume">播报音量</string>
+    <string name="speech_volume_hint">相对于手机当前音量，不改变系统音量。</string>
+    <string name="speech_preview">试听当前设置</string>
+    <string name="speech_stop_preview">停止试听</string>
+    <string name="speech_reset">恢复默认</string>
+    <string name="speech_back">返回</string>
+    <string name="speech_sample">你好，这里是耳诵。你收到一条新消息：今天下午三点开会，请记得带上耳机。祝你今天心情愉快。</string>
+    <string name="speech_apply_hint">新开始的播报会使用当前设置；正在播放的句子保持原样。</string>
+    <string name="speech_bt_required">当前为蓝牙模式，请先连接耳机再试听。</string>
+    <string name="speech_call_active">通话中暂停试听。</string>
+    <string name="speech_preview_queued">已加入试听队列，当前通知读完后播放。</string>
+    <string name="speech_external_hint">A、B 音色用于内置三星语音；其他引擎使用其自己的音色。</string>
+    <string name="speech_rate_value">%1$.2f×</string>
+    <string name="speech_volume_value">%1$d%%</string>
+    <string name="speech_engine_selection">选择语音引擎</string>
+</resources>

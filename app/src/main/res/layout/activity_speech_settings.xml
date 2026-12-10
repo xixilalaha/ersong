@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true" android:background="@color/dashboard_background">
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+  <com.google.android.material.button.MaterialButton android:id="@+id/speechBackButton" style="@style/Widget.NotificationReader.TextButton" android:layout_width="wrap_content" android:layout_height="48dp" android:text="@string/speech_back" />
+  <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/speech_settings_title" android:textSize="28sp" android:textStyle="bold" android:textColor="@color/dashboard_navy" />
+  <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/speech_settings_hint" android:textSize="14sp" android:textColor="@color/dashboard_secondary_text" />
+  <com.google.android.material.card.MaterialCardView style="@style/Widget.NotificationReader.DashboardCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp">
+   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+    <com.google.android.material.button.MaterialButton android:id="@+id/speechEngineButton" style="@style/Widget.NotificationReader.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/builtin_samsung_engine" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/speech_voice_label" android:textSize="17sp" android:textStyle="bold" android:textColor="@color/dashboard_navy" />
+    <com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/speechVoiceGroup" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" app:singleSelection="true" app:selectionRequired="true">
+     <com.google.android.material.button.MaterialButton android:id="@+id/speechVoiceA" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:text="@string/speech_voice_a" />
+     <com.google.android.material.button.MaterialButton android:id="@+id/speechVoiceB" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:text="@string/speech_voice_b" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+    <TextView android:id="@+id/speechVoiceHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/speech_apply_hint" android:textSize="12sp" android:textColor="@color/dashboard_secondary_text" />
+   </LinearLayout>
+  </com.google.android.material.card.MaterialCardView>
+  <com.google.android.material.card.MaterialCardView style="@style/Widget.NotificationReader.DashboardCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp">
+   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="8dp">
+     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/speech_rate" android:textSize="16sp" android:textColor="@color/dashboard_navy" />
+     <TextView android:id="@+id/speechRateValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="16sp" android:textColor="@color/dashboard_primary" />
+    </LinearLayout>
+    <com.google.android.material.slider.Slider android:id="@+id/speechRateSlider" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="@string/speech_rate" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="8dp">
+     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/speech_pitch" android:textSize="16sp" android:textColor="@color/dashboard_navy" />
+     <TextView android:id="@+id/speechPitchValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="16sp" android:textColor="@color/dashboard_primary" />
+    </LinearLayout>
+    <com.google.android.material.slider.Slider android:id="@+id/speechPitchSlider" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="@string/speech_pitch" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="8dp">
+     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/speech_volume" android:textSize="16sp" android:textColor="@color/dashboard_navy" />
+     <TextView android:id="@+id/speechVolumeValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="16sp" android:textColor="@color/dashboard_primary" />
+    </LinearLayout>
+    <com.google.android.material.slider.Slider android:id="@+id/speechVolumeSlider" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="@string/speech_volume" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/speech_volume_hint" android:textSize="12sp" android:textColor="@color/dashboard_secondary_text" />
+   </LinearLayout>
+  </com.google.android.material.card.MaterialCardView>
+  <com.google.android.material.button.MaterialButton android:id="@+id/speechPreviewButton" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="20dp" android:text="@string/speech_preview" />
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+   <com.google.android.material.button.MaterialButton android:id="@+id/speechStopButton" style="@style/Widget.NotificationReader.OutlinedButton" android:layout_width="0dp" android:layout_height="52dp" android:layout_weight="1" android:layout_marginEnd="6dp" android:text="@string/speech_stop_preview" />
+   <com.google.android.material.button.MaterialButton android:id="@+id/speechResetButton" style="@style/Widget.NotificationReader.OutlinedButton" android:layout_width="0dp" android:layout_height="52dp" android:layout_weight="1" android:layout_marginStart="6dp" android:text="@string/speech_reset" />
+  </LinearLayout>
+ </LinearLayout>
+</ScrollView>

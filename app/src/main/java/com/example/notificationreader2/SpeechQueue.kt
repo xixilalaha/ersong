@@ -5,7 +5,9 @@ internal data class SpeechItem(
     val text: String,
     val sourcePackage: String?,
     val replacePending: Boolean = false,
-    val attempts: Int = 0
+    val attempts: Int = 0,
+    val previewOwner: String? = null,
+    val options: SpeechOptions? = null,
 )
 
 /** Owns both FIFO order and playback identity; late callbacks cannot complete a newer item. */
@@ -18,6 +20,7 @@ internal class SpeechQueue(private val capacity: Int = 256) {
     val size: Int get() = pending.size
     fun isEmpty() = pending.isEmpty()
     fun isNotEmpty() = pending.isNotEmpty()
+    fun peekPending(): SpeechItem? = pending.firstOrNull()
 
     /** Returns rejected NEW items. Existing pending details are never evicted by an update. */
     fun enqueue(items: List<SpeechItem>): Int {
@@ -89,5 +92,6 @@ internal object SpeechChunks {
         return result
     }
 
-    fun timeoutMs(text: String): Long = maxOf(30_000L, text.length * 500L + 10_000L)
+    fun timeoutMs(text: String, rate: Float = 1f): Long =
+        maxOf(30_000L, (text.length * 500L / SpeechOptions(rate = rate).normalized().rate).toLong() + 10_000L)
 }

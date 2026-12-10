@@ -152,6 +152,8 @@ class TtsForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         val action = intent?.action
+        val previewOwner = intent?.getStringExtra(EXTRA_PREVIEW_OWNER)
+        val isPreview = action == ACTION_PREVIEW && !previewOwner.isNullOrBlank()
         val text = intent?.getStringExtra(EXTRA_TEXT).orEmpty()
         val texts = intent?.getStringArrayListExtra(EXTRA_TEXTS).orEmpty()
         val collapseKey = intent?.getStringExtra(EXTRA_COLLAPSE_KEY)
@@ -167,6 +169,12 @@ class TtsForegroundService : Service() {
         if (action == ACTION_STOP_ALL) {
             Log.d(TAG, "stop all requested")
             stopAllPlaybackAndSelf()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_STOP_PREVIEW) {
+            if (previewOwner != null) cancelPreview(previewOwner)
+            if (!isSpeaking && queue.isEmpty()) stopSelf() else speakNextIfIdle()
             return START_NOT_STICKY
         }
 
@@ -186,7 +194,7 @@ class TtsForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (!ReadAloudPrefs.isMasterEnabled(applicationContext)) {
+        if (!isPreview && !ReadAloudPrefs.isMasterEnabled(applicationContext)) {
             Log.d(TAG, "skip incoming because master switch is off")
             stopAllPlaybackAndSelf()
             return START_NOT_STICKY
@@ -202,7 +210,11 @@ class TtsForegroundService : Service() {
         rebuildSpeakerIfNeeded(desired = desiredEngineFromPrefs(), force = false)
 
         if (incoming.isNotEmpty()) {
-            if (ReadAloudPrefs.isOnlyLockedOrScreenOffEnabled(applicationContext) &&
+            if (isPreview) {
+                cancelPreview(previewOwner!!)
+                queue.enqueue(listOf(SpeechItem(null, incoming.first(), null,
+                    previewOwner = previewOwner, options = SpeechSettingsPrefs.read(this))))
+            } else if (ReadAloudPrefs.isOnlyLockedOrScreenOffEnabled(applicationContext) &&
                 !PlaybackEnvironmentGate.shouldAcceptNewPlayback(applicationContext)
             ) {
                 Log.d(TAG, "skip enqueue: screen on and unlocked")
@@ -251,9 +263,21 @@ class TtsForegroundService : Service() {
     private fun bluetoothOnly() = ReadAloudPrefs.getPlaybackRouteMode(applicationContext) ==
         ReadAloudPrefs.PlaybackRouteMode.BLUETOOTH
 
-    private fun canContinuePlayback() = ReadAloudPrefs.isMasterEnabled(applicationContext) &&
+    private fun canContinuePlayback() =
+        (ReadAloudPrefs.isMasterEnabled(applicationContext) || (queue.active?.item ?: queue.peekPending())?.previewOwner != null) &&
         !CallStateUtils.isCallActive(applicationContext) &&
         (!bluetoothOnly() || AudioRouteUtils.isBluetoothHeadsetConnected(applicationContext))
+
+    /** Cancel only the settings screen's preview, preserving real notifications and their callbacks. */
+    private fun cancelPreview(owner: String) {
+        queue.discardPending { it.previewOwner == owner }
+        if (queue.active?.item?.previewOwner == owner) {
+            cancelPlaybackCallbacks()
+            queue.interrupt(requeue = false)
+            speaker?.stopNow()
+            focusAttempts = 0
+        }
+    }
 
     private fun registerRouteMonitoring() {
         if (routeMonitoringRegistered) return
@@ -315,7 +339,7 @@ class TtsForegroundService : Service() {
     private fun drainPendingQueueDueToUserUnlock() {
         val n = queue.size
         if (n == 0) return
-        queue.clearPending()
+        queue.discardPending { it.previewOwner == null }
         Log.d(TAG, "user unlocked: cleared pending queue (dropped $n)")
         syncCallStateListenerRegistration()
     }
@@ -331,7 +355,7 @@ class TtsForegroundService : Service() {
     }
 
     private fun desiredEngineFromPrefs(): String? =
-        getSharedPreferences("prefs", MODE_PRIVATE).getString("tts_engine", null)
+        SpeechSettingsPrefs.engine(this)
 
     private fun rebuildSpeakerIfNeeded(desired: String?, force: Boolean) {
         if (destroyed || stopping) return
@@ -395,10 +419,10 @@ class TtsForegroundService : Service() {
                 stopAllPlaybackAndSelf()
                 return@Runnable
             }
-            if (ReadAloudPrefs.isOnlyLockedOrScreenOffEnabled(applicationContext) &&
+            if (active.item.previewOwner == null && ReadAloudPrefs.isOnlyLockedOrScreenOffEnabled(applicationContext) &&
                 !PlaybackEnvironmentGate.shouldAcceptNewPlayback(applicationContext)) {
                 queue.interrupt(requeue = false)
-                queue.clearPending()
+                queue.discardPending { it.previewOwner == null }
                 speakNextIfIdle()
                 return@Runnable
             }
@@ -429,9 +453,10 @@ class TtsForegroundService : Service() {
                 }
             }
             speakWatchdog = watchdog
-            handler.postDelayed(watchdog, SpeechChunks.timeoutMs(active.item.text))
+            val options = active.item.options ?: SpeechSettingsPrefs.read(this)
+            handler.postDelayed(watchdog, SpeechChunks.timeoutMs(active.item.text, options.rate))
             Log.d(TAG, "dequeue token=$token chars=${active.item.text.length} pending=${queue.size}")
-            sp.speak(active.item.text) { success ->
+            sp.speak(active.item.text, options) { success ->
                 handler.post { finishSpeech(token, sp, success) }
             }
         }
@@ -781,12 +806,30 @@ class TtsForegroundService : Service() {
         private const val NOTIF_ID = 1001
         private const val ACTION_RELOAD_ENGINE = "com.example.notificationreader2.action.RELOAD_ENGINE"
         private const val ACTION_STOP_ALL = "com.example.notificationreader2.action.STOP_ALL"
+        private const val ACTION_PREVIEW = "com.example.notificationreader2.action.PREVIEW"
+        private const val ACTION_STOP_PREVIEW = "com.example.notificationreader2.action.STOP_PREVIEW"
+        private const val EXTRA_PREVIEW_OWNER = "extra_preview_owner"
         private const val EXTRA_ENGINE = "extra_engine"
         private const val EXTRA_TEXTS = "extra_texts"
         private const val EXTRA_COLLAPSE_KEY = "extra_collapse_key"
         private const val EXTRA_REPLACE_PENDING = "extra_replace_pending"
         private const val EXTRA_SOURCE_PACKAGE = "extra_source_pkg"
         const val EXTRA_TEXT = "extra_text"
+
+        fun preview(context: Context, owner: String, text: String) {
+            context.startForegroundService(Intent(context, TtsForegroundService::class.java).apply {
+                action = ACTION_PREVIEW
+                putExtra(EXTRA_PREVIEW_OWNER, owner)
+                putExtra(EXTRA_TEXT, text)
+            })
+        }
+
+        fun stopPreview(context: Context, owner: String) {
+            context.startService(Intent(context, TtsForegroundService::class.java).apply {
+                action = ACTION_STOP_PREVIEW
+                putExtra(EXTRA_PREVIEW_OWNER, owner)
+            })
+        }
 
         fun start(context: Context, text: String) {
             val i = Intent(context, TtsForegroundService::class.java).apply {

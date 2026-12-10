@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
             openNotificationAccessSettings()
         }
         findViewById<View>(R.id.ttsStatusCard).setOnClickListener {
-            showTtsEnginePicker()
+            startActivity(Intent(this, SpeechSettingsActivity::class.java))
         }
         findViewById<View>(R.id.audioStatusCard).setOnClickListener {
             showPlaybackModePicker()
@@ -223,55 +223,6 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun showTtsEnginePicker() {
-        val services = packageManager.queryIntentServices(
-            Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE),
-            0
-        )
-        val items = services
-            .mapNotNull { it.serviceInfo?.packageName }
-            .distinct()
-            .map { pkg ->
-                val label = try {
-                    val ai = packageManager.getApplicationInfo(pkg, 0)
-                    packageManager.getApplicationLabel(ai).toString()
-                } catch (_: Throwable) {
-                    pkg
-                }
-                label to pkg
-            }
-            .sortedBy { it.first }
-
-        if (items.isEmpty()) {
-            Toast.makeText(
-                this,
-                "未找到可用的 TTS 引擎，请先安装一个（例如 Google 文字转语音）后再试。",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
-        val current = getSharedPreferences("prefs", MODE_PRIVATE).getString("tts_engine", null)
-            ?: Settings.Secure.getString(contentResolver, "tts_default_synth")
-        val labels = items.map { (label, pkg) -> "$label\n$pkg" }.toTypedArray()
-        var selected = items.indexOfFirst { it.second == current }.coerceAtLeast(0)
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.pick_tts_engine))
-            .setSingleChoiceItems(labels, selected) { _, which -> selected = which }
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val enginePkg = items[selected].second
-                getSharedPreferences("prefs", MODE_PRIVATE)
-                    .edit()
-                    .putString("tts_engine", enginePkg)
-                    .commit()
-                TtsForegroundService.reloadEngine(this, enginePkg)
-                updateStatusUi()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
     private fun exportConfiguration(uri: Uri) {
         val enabled = ReadAloudPrefs.getEnabledPackages(this)
         val known = ReadAloudPrefs.getKnownPackages(this)
@@ -279,7 +230,6 @@ class MainActivity : AppCompatActivity() {
         val hidden = ReadAloudPrefs.getHiddenPackages(this)
         val configuredPackages = enabled + known + manual + hidden
         val announcementModes = ReadAloudPrefs.getAnnouncementModes(this, configuredPackages)
-        val prefs = getSharedPreferences("prefs", MODE_PRIVATE)
         val json = JSONObject()
             .put("schemaVersion", 1)
             .put("exportedAt", System.currentTimeMillis())
@@ -293,7 +243,11 @@ class MainActivity : AppCompatActivity() {
                     "bluetooth"
                 }
             )
-            .put("ttsEngine", prefs.getString("tts_engine", null) ?: JSONObject.NULL)
+            .put("ttsEngine", SpeechSettingsPrefs.engine(this))
+            .put("speechOptions", SpeechSettingsPrefs.read(this).let { options ->
+                JSONObject().put("voice", options.voice).put("rate", options.rate)
+                    .put("pitch", options.pitch).put("volume", options.volume)
+            })
             .put("enabledPackages", JSONArray(enabled.sorted()))
             .put("knownPackages", JSONArray(known.sorted()))
             .put("manualIncludedPackages", JSONArray(manual.sorted()))
@@ -351,6 +305,13 @@ class MainActivity : AppCompatActivity() {
             } else {
                 null
             }
+            val speechJson = json.optJSONObject("speechOptions")
+            val speechOptions = SpeechOptions(
+                voice = speechJson?.optString("voice", "l02") ?: "l02",
+                rate = speechJson?.optDouble("rate", 1.0)?.toFloat() ?: 1f,
+                pitch = speechJson?.optDouble("pitch", 1.0)?.toFloat() ?: 1f,
+                volume = speechJson?.optDouble("volume", 1.0)?.toFloat() ?: 1f,
+            ).normalized()
             val configuration = ReadAloudPrefs.ImportedConfiguration(
                 masterEnabled = json.optBoolean("masterEnabled", false),
                 onlyLockedOrScreenOff = json.optBoolean("onlyLockedOrScreenOff", false),
@@ -369,7 +330,8 @@ class MainActivity : AppCompatActivity() {
             getSharedPreferences("prefs", MODE_PRIVATE).edit().apply {
                 if (ttsEngine == null) remove("tts_engine") else putString("tts_engine", ttsEngine)
             }.apply()
-            if (ttsEngine != null) TtsForegroundService.reloadEngine(this, ttsEngine)
+            SpeechSettingsPrefs.save(this, speechOptions)
+            TtsForegroundService.reloadEngine(this, SpeechSettingsPrefs.engine(this))
             updateStatusUi()
             Toast.makeText(this, "配置已导入", Toast.LENGTH_SHORT).show()
         } catch (_: Throwable) {
@@ -477,10 +439,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildTtsEngineStatusText(): String {
-        val prefEngine = getSharedPreferences("prefs", MODE_PRIVATE).getString("tts_engine", null)
-        val defaultEngine = Settings.Secure.getString(contentResolver, "tts_default_synth")
-        val pkg = prefEngine ?: defaultEngine
-        if (pkg.isNullOrBlank()) return getString(R.string.tts_engine_unknown)
+        val pkg = SpeechSettingsPrefs.engine(this)
+        if (pkg == packageName) {
+            val options = SpeechSettingsPrefs.read(this)
+            return "三星 ${options.voiceLabel} · ${getString(R.string.speech_rate_value, options.rate)}"
+        }
 
         val label = try {
             val ai = packageManager.getApplicationInfo(pkg, 0)

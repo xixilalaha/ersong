@@ -3,9 +3,9 @@ package com.example.notificationreader2
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Handler
+import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -30,6 +30,7 @@ class TtsSpeaker(
     private var createdAtMs = 0L
     private var speakCountSinceInit = 0
     private var stableVoice: Voice? = null
+    private var selectedEngine: String? = null
     private val completionToken = Any()
     private data class Completion(val text: String, val generation: Long, val callback: (Boolean) -> Unit)
     private val completions = mutableMapOf<String, Completion>()
@@ -48,9 +49,7 @@ class TtsSpeaker(
         createdAtMs = SystemClock.elapsedRealtime()
         ready = false
         // Preserve explicit default-engine selection for Xiaomi/MIUI compatibility.
-        val selectedEngine = engineOverride?.takeIf { it.isNotBlank() } ?: try {
-            Settings.Secure.getString(appContext.contentResolver, "tts_default_synth")
-        } catch (_: RuntimeException) { null }
+        selectedEngine = engineOverride?.takeIf { it.isNotBlank() } ?: SpeechSettingsPrefs.engine(appContext)
         Log.d(tag, "TTS init attempt=$initAttempts engine=$selectedEngine")
         val listener = TextToSpeech.OnInitListener { status ->
             // Also handles synchronous failure during the TextToSpeech constructor.
@@ -99,7 +98,10 @@ class TtsSpeaker(
                 initializationFailed(generation)
                 return
             }
-            resetVoiceParams(engine)
+            if (!applyVoiceParams(engine, SpeechSettingsPrefs.read(appContext))) {
+                initializationFailed(generation)
+                return
+            }
             stableVoice = try { engine.voice } catch (e: RuntimeException) {
                 Log.w(tag, "capture voice failed", e)
                 null
@@ -128,7 +130,7 @@ class TtsSpeaker(
         }
     }
 
-    fun speak(text: String, onDone: (Boolean) -> Unit) {
+    fun speak(text: String, options: SpeechOptions = SpeechSettingsPrefs.read(appContext), onDone: (Boolean) -> Unit) {
         val engine = tts
         val safeText = text.withTerminalPauseMarker()
         if (!ready || engine == null || safeText.isBlank() || safeText.length > TextToSpeech.getMaxSpeechInputLength()) {
@@ -138,10 +140,15 @@ class TtsSpeaker(
         val utteranceId = "notif_${System.nanoTime()}"
         completions[utteranceId] = Completion(text, playbackGeneration, onDone)
         Log.d(tag, "speak id=$utteranceId chars=${text.length}")
-        restoreStableVoice(engine)
-        resetVoiceParams(engine)
+        val settings = options.normalized()
+        if (selectedEngine != appContext.packageName) restoreStableVoice(engine)
+        if (!applyVoiceParams(engine, settings)) {
+            complete(utteranceId, false, engineGeneration)
+            return
+        }
+        val parameters = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, settings.volume) }
         val result = try {
-            engine.speak(safeText, TextToSpeech.QUEUE_ADD, null, utteranceId)
+            engine.speak(safeText, TextToSpeech.QUEUE_ADD, parameters, utteranceId)
         } catch (e: RuntimeException) {
             Log.w(tag, "TTS speak failed", e)
             TextToSpeech.ERROR
@@ -160,12 +167,19 @@ class TtsSpeaker(
         }
     }
 
-    private fun resetVoiceParams(engine: TextToSpeech) {
-        try {
-            engine.setSpeechRate(1.0f)
-            engine.setPitch(1.0f)
-        } catch (t: Throwable) {
-            Log.w(tag, "reset voice params failed", t)
+    private fun applyVoiceParams(engine: TextToSpeech, options: SpeechOptions): Boolean {
+        return try {
+            if (selectedEngine == appContext.packageName) {
+                val voice = engine.voices?.firstOrNull { it.name == options.voiceName } ?: return false
+                if (engine.setVoice(voice) != TextToSpeech.SUCCESS) return false
+            }
+            val rateResult = engine.setSpeechRate(options.rate)
+            val pitchResult = engine.setPitch(options.pitch)
+            Log.d(tag, "speech settings voice=${options.voice} rate=${options.rate} pitch=${options.pitch} volume=${options.volume}")
+            rateResult == TextToSpeech.SUCCESS && pitchResult == TextToSpeech.SUCCESS
+        } catch (error: RuntimeException) {
+            Log.w(tag, "apply voice settings failed", error)
+            false
         }
     }
 
